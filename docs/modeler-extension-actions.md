@@ -33,4 +33,4 @@ Save/export retains drafts, exact references and concrete HTTP snapshots even if
 
 ## Validation status
 
-See [implementation evidence](extensions-phase-2-implementation-evidence.md). The PR remains a draft until independent QA completes a final pass over all corrections.
+See [implementation evidence](extensions-phase-2-implementation-evidence.md) and the completed [independent QA report](extensions-phase-2-qa.md). Independent QA approved phase 2 for human review on 2026-11-30. Interactive Electron installer packaging and broker/load testing are outside this validation.

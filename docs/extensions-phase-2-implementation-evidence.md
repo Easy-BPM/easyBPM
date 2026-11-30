@@ -22,7 +22,7 @@ No SDK descriptor-schema change, migration, installation API, arbitrary executab
 | AC-4 | `tests/extensions-app-ui.mjs` covers fresh exact predeploy checks, 401/403/404/503, ordinary legacy deployment and backend/session races. Editor tests cover loading/empty/offline/unavailable views. |
 | AC-5 | Actual App harness supplies the desktop bridge and records offline XML saves, including invalid/future metadata. Desktop build passes. Electron installer packaging and an interactive Electron session were not run. |
 | AC-6 | Seven `ExtensionActionExecutionIntegrationTest` cases use PostgreSQL, actual backend request resolution, actual WorkerListener calls to a local HTTP stub and actual backend callback/output mapping. Includes runtime values overriding design defaults, missing-variable failure, root JSON primitives, legacy raw body behavior, workspace/environment/Basic auth and private-secret denial. Only RabbitTemplate transport is intercepted; this is not a RabbitMQ availability/load test. |
-| AC-7 | Commands below and [user guide/journey](modeler-extension-actions.md). Final independent QA gate remains pending; this PR must stay a draft. |
+| AC-7 | Commands below, [user guide/journey](modeler-extension-actions.md) and the completed [independent QA report](extensions-phase-2-qa.md). Gate: APPROVED_FOR_HUMAN_REVIEW. |
 
 ## Validation
 
@@ -49,4 +49,6 @@ Docker was initially unavailable during startup. The worker tests were not repor
 
 ## Independent review status
 
-The independent reviewer raised early issues around descriptor compatibility, real JSON/auth execution, safe diagnostics and detached primitive snapshots. Corrections and regression checks were added. The developer and independent reviewer then hit the account usage limit before a final independent pass; the coordinator completed the remaining corrections and automated checks. There is **no final independent approval** for phase 2. Do not reuse the phase-1 approval as a phase-2 verdict. Keep the PR in draft until a fresh independent reviewer completes AC-1 through AC-7 and issues the release-gate verdict.
+The independent reviewer raised early issues around descriptor compatibility, real JSON/auth execution, safe diagnostics and detached primitive snapshots. Corrections and regression checks were added. An account usage limit initially interrupted final review; the coordinator completed the remaining corrections and automated checks, and the PR was opened as a draft.
+
+On 2026-11-30, independent QA resumed against exact implementation commit `bd5ff4c7cddb71cc627ff1a8e1849c0d70c683b1`, re-inspected all corrections and independently reran Modeler lint, eight domain tests, both Chrome harnesses, web/desktop builds and the complete backend/worker/SDK suite. Results: backend 571 tests with five existing skips and no failures/errors; worker seven passed; SDK six passed. No blocking defect remained. The fresh phase-2 verdict is **APPROVED_FOR_HUMAN_REVIEW**; see [the independent report](extensions-phase-2-qa.md). Only review documentation changed afterward. This is readiness for human review, not a merge or deployment approval.
