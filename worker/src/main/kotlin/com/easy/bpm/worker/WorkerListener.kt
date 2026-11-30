@@ -14,11 +14,15 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory
 import java.security.MessageDigest
 import java.time.LocalDateTime
 import java.util.logging.Logger
+import com.easy.bpm.ai.service.CredentialVault
+import com.fasterxml.jackson.databind.ObjectMapper
+import org.springframework.http.MediaType
 
 @Service
 class WorkerListener(
     private val rabbitTemplate: RabbitTemplate,
-    private val workerRequestRepository: WorkerRequestRepository
+    private val workerRequestRepository: WorkerRequestRepository,
+    private val credentialVault: CredentialVault? = null
 ) {
 
     companion object {
@@ -107,7 +111,9 @@ class WorkerListener(
             logger.info("Successfully completed work for $idempotencyKey")
 
         } catch (ex: Exception) {
-            workerRequest.lastError = ex.message?.take(1000)
+            // Action HTTP errors can contain credential-bearing URLs or echoed upstream bodies.
+            val safeError = if (properties["bodyEncoding"] == "json") "API action request failed" else ex.message?.take(1000)
+            workerRequest.lastError = safeError
             workerRequest.lastAttemptAt = LocalDateTime.now()
             workerRequest.retryCount++
 
@@ -116,9 +122,9 @@ class WorkerListener(
                 workerRequest.status = WorkerRequestStatus.DLQ
                 workerRequestRepository.save(workerRequest)
 
-                logger.severe("Max retries exceeded for $idempotencyKey, routing to DLQ: ${ex.message}")
-                logger.severe("Worker: Sending to DLQ - processInstanceId=$processInstanceId, nodeId=$nodeId, reason=${ex.message}")
-                routeToDlq(message, ex.message ?: "Unknown error")
+                logger.severe("Max retries exceeded for $idempotencyKey, routing to DLQ: $safeError")
+                logger.severe("Worker: Sending to DLQ - processInstanceId=$processInstanceId, nodeId=$nodeId, reason=$safeError")
+                routeToDlq(message, safeError ?: "Unknown error")
 
             } else {
                 // Schedule retry with exponential backoff
@@ -126,7 +132,7 @@ class WorkerListener(
                 workerRequest.status = WorkerRequestStatus.PENDING
                 workerRequestRepository.save(workerRequest)
 
-                logger.warning("Retry ${workerRequest.retryCount}/$MAX_RETRIES for $idempotencyKey in ${backoffMs}ms: ${ex.message}")
+                logger.warning("Retry ${workerRequest.retryCount}/$MAX_RETRIES for $idempotencyKey in ${backoffMs}ms: $safeError")
                 scheduleRetry(message, backoffMs)
             }
         }
@@ -154,16 +160,18 @@ class WorkerListener(
 
             when (authType) {
                 "bearer" -> {
-                    val token = resolveEnv(authRef)
+                    val token = resolveReference(authRef)
                     headers.setBearerAuth(token)
                 }
                 "basic" -> {
-                    val username = resolveEnv("${authRef}_USERNAME")
-                    val password = resolveEnv("${authRef}_PASSWORD")
+                    require(!authRef.startsWith("@secret:")) { "Basic auth requires an environment prefix" }
+                    val prefix = authRef.removePrefix("$")
+                    val username = resolveEnv("${prefix}_USERNAME")
+                    val password = resolveEnv("${prefix}_PASSWORD")
                     headers.setBasicAuth(username, password)
                 }
                 "apikey" -> {
-                    val apiKeyValue = resolveEnv(authRef)
+                    val apiKeyValue = resolveReference(authRef)
                     val keyName = auth["key"]?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "X-API-Key"
                     val target = auth["in"]?.toString()?.trim()?.lowercase() ?: "header"
 
@@ -181,7 +189,10 @@ class WorkerListener(
             }
         }
 
-        val body = properties["body"] ?: emptyMap<String, Any>()
+        val body = if (properties["bodyEncoding"] == "json" && properties.containsKey("body")) {
+            headers.contentType = MediaType.APPLICATION_JSON
+            ObjectMapper().writeValueAsString(properties["body"])
+        } else properties["body"] ?: emptyMap<String, Any>()
         val entity = HttpEntity(body, headers)
 
         val response: Any? = when (method) {
@@ -205,6 +216,15 @@ class WorkerListener(
     private fun resolveEnv(name: String): String {
         return System.getenv(name)
             ?: throw IllegalArgumentException("Missing environment variable '$name' for API task auth")
+    }
+
+    private fun resolveReference(reference: String): String = when {
+        reference.startsWith("@secret:") -> try {
+            require(reference.matches(Regex("@secret:[A-Za-z][A-Za-z0-9_-]{1,99}")))
+            requireNotNull(credentialVault).resolveCredentialRef(reference, CredentialVault.WORKSPACE_OWNER_ID)
+        } catch (_: Exception) { throw IllegalArgumentException("Workspace runtime secret is unavailable") }
+        reference.startsWith("$") -> resolveEnv(reference.removePrefix("$"))
+        else -> resolveEnv(reference) // Legacy ordinary API tasks retain bare environment-name semantics.
     }
 
     private fun sendCompletion(processInstanceId: Long, nodeId: String, outputs: Map<String, String>) {

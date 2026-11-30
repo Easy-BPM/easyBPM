@@ -15,6 +15,19 @@ export interface TaskVariable {
 
 export type ApiAuthType = 'none' | 'bearer' | 'basic' | 'apikey';
 
+export interface ExtensionFieldDescriptor { id: string; label: string; type: string; required: boolean; help?: string | null }
+export interface ExtensionActionDescriptor { id: string; name: string; description?: string | null; kind: string; configuration: ExtensionFieldDescriptor[]; inputs: ExtensionFieldDescriptor[]; outputs: ExtensionFieldDescriptor[] }
+export interface ExtensionDescriptor { schemaVersion: number; id: string; version: string; name: string; description?: string | null; actions: ExtensionActionDescriptor[] }
+export interface ExtensionSummary { id: string; version: string; name: string; description?: string | null; actionCount: number }
+export interface ExtensionInputBinding { id: string; name: string; type: 'string' | 'number' | 'boolean' | 'json'; source: 'static' | 'variable'; value: string }
+export interface ExtensionActionMetadata {
+  extensionId: string; extensionVersion: string; actionId: string;
+  bodyMode: 'json' | 'members'; bodySource?: 'static' | 'variable'; bodyVariable?: string; bodyDraft?: string;
+  inputBindings?: ExtensionInputBinding[];
+  authRefInvalid?: boolean;
+  [key: string]: unknown;
+}
+
 export interface TaskSla {
   duration: string;
   timeZone?: string;
@@ -23,6 +36,8 @@ export interface TaskSla {
 }
 
 export interface NodeData {
+  /** Authoring-only metadata. Unknown/future values must survive offline XML saves. */
+  extensionAction?: unknown;
   decisionKey?: string;
   decisionInputDrafts?: Record<number, { text: string; error?: string }>;
   decisionVersion?: number;
@@ -48,6 +63,7 @@ export interface NodeData {
   apiAuthRef?: string;
   apiAuthIn?: 'header' | 'query';
   apiAuthKey?: string;
+  apiBodyEncoding?: unknown; // Materialized opt-in JSON transport, retained on detach/import.
   // Call Activity specific
   callActivityProcessKey?: string;      // Target subprocess process key
   inputMappings?: Record<string, string>;  // parent var -> child var
