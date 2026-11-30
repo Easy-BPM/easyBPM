@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:easy="https://easybpm.local/bpmn/extensions" id="Definitions_extension-http-action-fixture" targetNamespace="https://easybpm.local/process/extension-http-action-fixture">
+  <bpmn:process id="extension-http-action-fixture" name="Extension HTTP Action fixture" isExecutable="true">
+    <bpmn:extensionElements>
+      <easy:variables><![CDATA[[{"name":"current","type":"string","initialValue":"design-default"},{"name":"responseCount","type":"number","initialValue":"0"},{"name":"responseEnabled","type":"boolean","initialValue":"false"},{"name":"responseEmpty","type":"string","initialValue":""},{"name":"responseNull","type":"json","initialValue":"null"},{"name":"responseNested","type":"json","initialValue":"{}"},{"name":"responseCurrent","type":"string","initialValue":""}]]]></easy:variables>
+    </bpmn:extensionElements>
+    <bpmn:startEvent id="start" name="start">
+      <bpmn:extensionElements>
+        <easy:node><![CDATA[{"id":"start","type":"StartEvent","next":["action-http"],"position":{"x":80,"y":120}}]]></easy:node>
+      </bpmn:extensionElements>
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="action-http" name="Typed HTTP Action">
+      <bpmn:extensionElements>
+        <easy:node><![CDATA[{"id":"action-http","name":"Typed HTTP Action","type":"APITask","next":["end"],"properties":{"url":"http://127.0.0.1:18089/action","method":"POST","outputs":[{"target":"variable","sourceName":"count","type":"number","value":"responseCount"},{"target":"variable","sourceName":"enabled","type":"boolean","value":"responseEnabled"},{"target":"variable","sourceName":"empty","type":"string","value":"responseEmpty"},{"target":"variable","sourceName":"nothing","type":"json","value":"responseNull"},{"target":"variable","sourceName":"nested","type":"json","value":"responseNested"},{"target":"variable","sourceName":"current","type":"string","value":"responseCurrent"}],"bodyEncoding":"json","body":{"zero":0,"off":false,"empty":"","nothing":null,"nested":{"items":[0,false,null]},"current":"{{current}}"}},"extensionAction":{"extensionId":"net.easybpm.http","extensionVersion":"1.0.0","actionId":"request","bodyMode":"members","inputBindings":[{"id":"zero","name":"zero","type":"number","source":"static","value":"0"},{"id":"off","name":"off","type":"boolean","source":"static","value":"false"},{"id":"empty","name":"empty","type":"string","source":"static","value":""},{"id":"nothing","name":"nothing","type":"json","source":"static","value":"null"},{"id":"nested","name":"nested","type":"json","source":"static","value":"{\"items\":[0,false,null]}"},{"id":"current","name":"current","type":"string","source":"variable","value":"current"}]},"position":{"x":220,"y":100}}]]></easy:node>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end" name="end">
+      <bpmn:extensionElements>
+        <easy:node><![CDATA[{"id":"end","type":"EndEvent","position":{"x":420,"y":120}}]]></easy:node>
+      </bpmn:extensionElements>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="flow-start-action" sourceRef="start" targetRef="action-http"/>
+    <bpmn:sequenceFlow id="flow-action-end" sourceRef="action-http" targetRef="end"/>
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
+    <bpmndi:BPMNPlane id="BPMNPlane_1">
+      <bpmndi:BPMNShape id="start_di" bpmnElement="start">
+        <dc:Bounds x="80" y="120" width="120" height="60"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="action-http_di" bpmnElement="action-http">
+        <dc:Bounds x="220" y="100" width="120" height="60"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="end_di" bpmnElement="end">
+        <dc:Bounds x="420" y="120" width="120" height="60"/>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="flow-start-action_di" bpmnElement="flow-start-action">
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="flow-action-end_di" bpmnElement="flow-action-end">
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
