@@ -29,6 +29,10 @@ dependencies {
     implementation("org.postgresql:postgresql:42.7.13")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation(project(":"))
+    testImplementation("org.springframework.boot:spring-boot-starter-test")
+    testImplementation("org.testcontainers:postgresql:1.19.7")
+    testImplementation("org.testcontainers:junit-jupiter:1.19.7")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 java {
@@ -45,4 +49,10 @@ tasks.withType<KotlinCompile> {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Resolve the shared, Modeler-exported BPMN fixture from the repository root.
+    systemProperty("easybpm.test.repository-root", rootProject.projectDir.absolutePath)
+    // Deliberately non-secret test credentials for environment-reference HTTP coverage.
+    environment("TEST_ACTION_TOKEN", "test-action-token")
+    environment("TEST_ACTION_BASIC_USERNAME", "action-user")
+    environment("TEST_ACTION_BASIC_PASSWORD", "action-password")
 }

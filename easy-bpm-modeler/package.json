@@ -15,6 +15,8 @@
     "test:sla": "node --experimental-strip-types --test utils/sla.test.ts",
     "test:sla:ui": "node tests/sla-ui.mjs",
     "test:dmn:ui": "node tests/dmn-ui.mjs",
+    "test:extensions": "node --experimental-strip-types --test utils/extensionActions.test.ts",
+    "test:extensions:ui": "node tests/extensions-editor-ui.mjs && node tests/extensions-app-ui.mjs",
     "test:form-preview:ui": "node tests/form-preview-ui.mjs"
   },
   "dependencies": {

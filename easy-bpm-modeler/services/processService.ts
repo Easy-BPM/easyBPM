@@ -115,10 +115,8 @@ type PageResponse<T> = {
 let activeSession: AuthSession | null = null;
 
 const getSession = (): AuthSession | null => {
-  if (activeSession?.token) return activeSession;
-
   const raw = localStorage.getItem(AUTH_STORAGE_KEY);
-  if (!raw) return null;
+  if (!raw) { activeSession = null; return null; }
   try {
     activeSession = JSON.parse(raw) as AuthSession;
     return activeSession;
@@ -192,11 +190,12 @@ export const processService = {
 
   getApiBaseUrl: (): string => getModelerApiBaseUrl(),
 
-  setApiBaseUrl: (url: string): void => setModelerApiBaseUrl(url),
+  setApiBaseUrl: (url: string): void => { setModelerApiBaseUrl(url); window.dispatchEvent(new Event('easybpm-connection-change')); },
 
   clearSession: (): void => {
     activeSession = null;
     localStorage.removeItem(AUTH_STORAGE_KEY);
+    window.dispatchEvent(new Event('easybpm-connection-change'));
   },
 
   authConfig: async (): Promise<AuthProviderConfig> => {

@@ -1,5 +1,6 @@
 import { TaskSlaEditor } from './TaskSlaEditor';
 import { BusinessRuleTaskEditor } from './BusinessRuleTaskEditor';
+import { ExtensionActionEditor } from './ExtensionActionEditor';
 import React, { useState, useEffect, useMemo } from 'react';
 import { BpmnNode, BpmnEdge, ProcessVariable, TaskVariable, ValidationIssue } from '../types';
 import { Bot, Trash2, Plus, LogIn, LogOut, Layers, Database, Hash, Type, ToggleLeft, Braces, Fingerprint, AlertCircle, FileCode, Mail, Zap, FileText, Code, Info, Brain, RotateCcw, Search, Copy, Eye, X } from 'lucide-react';
@@ -1238,7 +1239,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
            <div className="border-t border-slate-100 pt-6 space-y-6">
              <div className="px-4 space-y-4">
                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">System Endpoint</label>
-               <div><label className="text-[10px] text-slate-400 uppercase font-bold mb-1 block">URL</label><input className={`${inputClassName} font-mono`} value={selectedNode.data.apiEndpoint || ''} onChange={e => onUpdateNode(selectedNode.uid, { apiEndpoint: e.target.value })} placeholder="https://api..." /></div>
+               <ExtensionActionEditor key={selectedNode.uid} data={selectedNode.data} variables={processVariables} availableCredentials={availableCredentials} onChange={patch => onUpdateNode(selectedNode.uid, patch)} />
+               {selectedNode.data.extensionAction === undefined && <><div><label className="text-[10px] text-slate-400 uppercase font-bold mb-1 block">URL</label><input className={`${inputClassName} font-mono`} value={selectedNode.data.apiEndpoint || ''} onChange={e => onUpdateNode(selectedNode.uid, { apiEndpoint: e.target.value })} placeholder="https://api..." /></div>
                <div className="grid grid-cols-2 gap-3"><div><label className="text-[10px] text-slate-400 uppercase font-bold mb-1 block">Method</label><select className={inputClassName} value={selectedNode.data.method || 'GET'} onChange={e => onUpdateNode(selectedNode.uid, { method: e.target.value as any })}><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select></div></div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1307,10 +1309,11 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                 </div>
               )}
                <div><label className="text-[10px] text-slate-400 uppercase font-bold mb-1 block">Request Body (JSON)</label><textarea className={`${inputClassName} h-28 font-mono`} value={selectedNode.data.body || ''} onChange={e => onUpdateNode(selectedNode.uid, { body: e.target.value })} placeholder='{ "id": "${userId}" }' /></div>
+               </>}
              </div>
              
              <div className="px-4 border-t border-slate-50 pt-4">
-               {renderVarList('API Output Mapping', 'outputVariables', <LogOut className="w-3.5 h-3.5 text-green-500" />, "JSON Path (e.g. data.id)")}
+               {selectedNode.data.extensionAction === undefined && renderVarList('API Output Mapping', 'outputVariables', <LogOut className="w-3.5 h-3.5 text-green-500" />, "JSON Path (e.g. data.id)")}
              </div>
            </div>
         )}

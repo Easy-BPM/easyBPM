@@ -35,6 +35,8 @@ import { bpmnXmlToProcessDefinition, isBpmnXml, processDefinitionToBpmnXml } fro
 import { featureFlags } from './config/featureFlags';
 import { getModelerApiBaseUrl, isDesktopModeler } from './config/runtimeConfig';
 import { saveTextFile } from './services/desktopBridge';
+import { apiTaskProperties, restoreApiTaskData, validateExtensionAction } from './utils/extensionActions';
+import { verifyExtensionDeployment } from './services/extensionService';
 
 const BOUNDARY_TYPES: NodeType[] = ['error-boundary', 'message-boundary', 'timer-boundary'];
 const START_TYPES: NodeType[] = ['start', 'message-start'];
@@ -304,6 +306,12 @@ const App: React.FC = () => {
 
     nodes.forEach(node => validateSla(node.data.sla, node.type).forEach(message =>
       addIssue('error', `Node ${node.id}: ${message}`, { nodeUid: node.uid, nodeId: node.id })));
+    nodes.forEach(node => {
+      if (node.data.extensionAction !== undefined) {
+        const errors = node.type === 'api-task' ? validateExtensionAction(node.data, variables) : ['Action metadata is only supported on API tasks.'];
+        errors.forEach(message => addIssue('warning', `Deployment blocked — Node ${node.id}: ${message}`, { nodeUid: node.uid, nodeId: node.id }));
+      }
+    });
     const executableNodes = nodes.filter(node => !VISUAL_NODE_TYPES.includes(node.type));
 
     if (executableNodes.length === 0) {
@@ -338,6 +346,8 @@ const App: React.FC = () => {
 
      let hasTaskVarDuplicates = false;
      nodes.forEach(node => {
+       // Action authoring drafts can be saved offline; their strict mapping checks run at deploy.
+       if (node.data.extensionAction !== undefined) return;
        if (node.data.inputVariables) {
           const names = node.data.inputVariables.map(v => safeString(v.name).trim()).filter(n => n !== '');
           if (new Set(names).size !== names.length) {
@@ -702,6 +712,8 @@ const App: React.FC = () => {
         height: node.height,
         next: nextIds
       };
+      // Explicitly override preserved metadata so confirmed detach cannot reintroduce it.
+      base.extensionAction = node.data.extensionAction;
 
        if (node.type === 'user-task') {
          base.config = {
@@ -726,33 +738,7 @@ const App: React.FC = () => {
        }
 
        if (node.type === 'api-task') {
-         base.properties = {
-           url: node.data.apiEndpoint,
-           method: node.data.method || 'GET',
-           outputs: (node.data.outputVariables || []).map(v => ({
-              target: 'variable',
-              sourceName: String(v.name || ''),
-              type: v.type,
-              value: v.value
-           }))
-         };
-        const authType = node.data.apiAuthType || 'none';
-        const authRef = (node.data.apiAuthRef || '').trim();
-        if (authType !== 'none' && authRef) {
-          const auth: any = {
-            type: authType,
-            ref: authRef
-          };
-          if (authType === 'apikey') {
-            auth.in = node.data.apiAuthIn || 'header';
-            auth.key = (node.data.apiAuthKey || 'X-API-Key').trim() || 'X-API-Key';
-          }
-          base.properties.auth = auth;
-        }
-        if (node.data.body) { 
-          try { base.properties.body = JSON.parse(node.data.body); } 
-          catch(e) { base.properties.body = node.data.body; } 
-        }
+         base.properties = apiTaskProperties(node.data);
       }
 
        if (node.type === 'service-task') {
@@ -1031,6 +1017,7 @@ const App: React.FC = () => {
 
     setIsDeployingProcess(true);
     try {
+      await verifyExtensionDeployment(nodes, variables);
       await processService.deployProcess(currentProcessXml);
       toast.success('Process deployed successfully.');
     } catch (error) {
@@ -1175,6 +1162,7 @@ const App: React.FC = () => {
         data: {
           label: node.name || node.id,
           preservedDefinition: node,
+          extensionAction: node.extensionAction,
           inputVariables: [],
           outputVariables: [],
         }
@@ -1211,29 +1199,7 @@ const App: React.FC = () => {
        }
 
       if (type === 'api-task' && (node.properties || node.service)) {
-        const apiConfig = node.properties || node.service;
-        newNode.data.apiEndpoint = apiConfig.url;
-        newNode.data.method = apiConfig.method;
-        newNode.data.body = typeof apiConfig.body === 'object' ? JSON.stringify(apiConfig.body, null, 2) : apiConfig.body;
-
-        if (apiConfig.auth && typeof apiConfig.auth === 'object') {
-          newNode.data.apiAuthType = apiConfig.auth.type || 'none';
-          newNode.data.apiAuthRef = apiConfig.auth.ref || '';
-          if (apiConfig.auth.type === 'apikey') {
-            newNode.data.apiAuthIn = apiConfig.auth.in || 'header';
-            newNode.data.apiAuthKey = apiConfig.auth.key || 'X-API-Key';
-          }
-        }
-        
-         if (apiConfig.outputs) {
-           newNode.data.outputVariables = (apiConfig.outputs || []).map((o: any) => ({
-             id: Math.random().toString(36).substr(2, 9),
-             name: String(o.sourceValue || o.sourceName || ''),
-             type: o.type,
-             mappingType: 'variable',
-             value: o.targetVariable || o.value
-           }));
-         }
+        Object.assign(newNode.data, restoreApiTaskData(node));
       }
 
        if (type === 'service-task' && node.config) {
