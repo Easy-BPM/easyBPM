@@ -132,8 +132,17 @@ class ExtensionRuntimeContract(private val installed: InstalledExtensionPackages
 
 /** JSONB compatibility is checked before JDBC casts, including descriptor metadata and object keys. */
 object ExtensionJsonSupport {
+    /** Matches the bounded JSON readers used after PostgreSQL expands exponent notation. */
+    const val MAX_NORMALIZED_NUMBER_LENGTH = 1000
+
+    fun preciseMapper(source: ObjectMapper): ObjectMapper = source.copy().apply {
+        enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild().maxNumberLength(MAX_NORMALIZED_NUMBER_LENGTH).build())
+    }
+
     fun validate(value: JsonNode, maxBytes: Int, mapper: ObjectMapper) {
         fun fail(code: String = "INVALID_CONFIGURATION"): Nothing = throw ExtensionRuntimeException(code)
+        var normalizationDelta = 0L
         fun text(value: String) {
             var i = 0
             while (i < value.length) {
@@ -149,12 +158,27 @@ object ExtensionJsonSupport {
             if (node.isTextual) text(node.asText())
             if (node.isObject) node.fieldNames().forEachRemaining(::text)
             if (node.isNumber) {
-                val number = try { node.decimalValue() } catch (_: Exception) { fail() }
+                // Match the numeric literal actually sent to JSONB; FloatNode.decimalValue()
+                // can expose binary floating digits absent from its serialized JSON literal.
+                val literal = try { mapper.writeValueAsString(node) } catch (_: Exception) { fail() }
+                val number = try { java.math.BigDecimal(literal) } catch (_: Exception) { fail() }
                 if (number.precision().toLong() - number.scale().toLong() > 131072 || number.scale() > 16383) fail()
+                // JSONB writes numbers in plain notation. Validate that representation without
+                // allocating an expanded string (e.g. 1E+1000 would become 1001 digits).
+                // Zero with negative scale normalizes to one digit; positive scale is retained.
+                val integerDigits = if (number.signum() == 0) 1L else maxOf(1L, number.precision().toLong() - number.scale().toLong())
+                val fractionCharacters = if (number.scale() > 0) 1L + number.scale().toLong() else 0L
+                val signCharacters = if (number.signum() < 0) 1L else 0L
+                val normalizedLength = integerDigits + fractionCharacters + signCharacters
+                if (normalizedLength > MAX_NORMALIZED_NUMBER_LENGTH) fail()
+                normalizationDelta += normalizedLength - literal.length.toLong()
             }
             node.elements().forEachRemaining { depth(it, level + 1) }
         }
         depth(value, 0)
-        if (mapper.writeValueAsBytes(value).size > maxBytes) fail("PAYLOAD_LIMIT")
+        val compactBytes = mapper.writeValueAsBytes(value).size.toLong()
+        // Bound the normalized representation too: many short exponent tokens must not
+        // expand into an oversized JSONB record even though each token is readable.
+        if (compactBytes > maxBytes || compactBytes + normalizationDelta > maxBytes) fail("PAYLOAD_LIMIT")
     }
 }

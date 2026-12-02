@@ -23,7 +23,11 @@ class ExtensionEntryService(private val contract: ExtensionRuntimeContract, priv
             val pinned = bindings.get(instance.processDefinition.id, node.path("id").asText()) ?: throw ExtensionRuntimeException("INVALID_CONFIGURATION")
             fingerprint = pinned.fingerprint
             val action = pinned.descriptor.actions.singleOrNull { it.id == config.path("actionId").asText() } ?: throw ExtensionRuntimeException("INVALID_CONFIGURATION")
-            val snapshot = contract.snapshot(config, store.variableSnapshot(instance.id), action)
+            // Validate/bound bindings before building a query, and read only variables this
+            // invocation actually binds. Unrelated legacy values retain their existing policy.
+            contract.snapshot(config, null, action)
+            val names = config.path("inputs").filter { it.path("source").asText() == "variable" }.map { it.path("value").asText() }.toSet()
+            val snapshot = contract.snapshot(config, store.variableSnapshot(instance.id, names), action)
             val current = installed.find(config.path("extensionId").asText(), config.path("extensionVersion").asText())
             if (current == null) failure = "PACKAGE_UNAVAILABLE"
             else if (installed.fingerprint(current.descriptor) != fingerprint) failure = "PACKAGE_MISMATCH"

@@ -13,7 +13,7 @@ import java.util.UUID
 
 @Component
 class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper, private val entityManager: EntityManager, private val contract: ExtensionRuntimeContract, private val properties: ExtensionRuntimeProperties) {
-    private val precise = mapper.copy().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_INTEGER_FOR_INTS)
+    private val precise = ExtensionJsonSupport.preciseMapper(mapper)
     private val row = RowMapper { r: ResultSet, _: Int ->
         ExtensionInvocation(id = r.getObject("id", UUID::class.java), processInstanceId = r.getLong("process_instance_id"), nodeId = r.getString("node_id"),
             extensionId = r.getString("extension_id"), extensionVersion = r.getString("extension_version"), actionId = r.getString("action_id"), fingerprint = r.getString("fingerprint"),
@@ -22,9 +22,16 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
             queuedAt = r.getTimestamp("queued_at").toInstant(), createdAt = r.getTimestamp("created_at").toInstant(), updatedAt = r.getTimestamp("updated_at").toInstant())
     }
     fun get(id: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE id=?", row, id).firstOrNull()
-    fun variableSnapshot(process: Long): Map<String, JsonNode> {
+    fun variableSnapshot(process: Long, names: Set<String>? = null): Map<String, JsonNode> {
+        if (names?.isEmpty() == true) return emptyMap()
         entityManager.flush()
-        return jdbc.query("SELECT name,value::text AS value FROM process_variable WHERE process_instance_id=?", { result, _ -> result.getString("name") to precise.readTree(result.getString("value")) }, process).toMap()
+        return try {
+            val filter = names?.let { " AND name IN (${it.joinToString(",") { "?" }})" }.orEmpty()
+            val parameters = listOf<Any>(process) + names.orEmpty()
+            jdbc.query("SELECT name,value::text AS value FROM process_variable WHERE process_instance_id=?$filter", { result, _ -> result.getString("name") to precise.readTree(result.getString("value")) }, *parameters.toTypedArray()).toMap()
+        } catch (_: com.fasterxml.jackson.core.JsonProcessingException) {
+            throw ExtensionRuntimeException("INVALID_CONFIGURATION")
+        }
     }
     fun lock(id: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE id=? FOR UPDATE", row, id).firstOrNull()
     fun active(process: Long, node: String): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE process_instance_id=? AND node_id=? AND active=true FOR UPDATE", row, process, node).firstOrNull()

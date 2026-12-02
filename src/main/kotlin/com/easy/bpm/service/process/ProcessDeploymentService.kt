@@ -19,7 +19,11 @@ class ProcessDeploymentService(
     fun deployProcess(definitionXml: String): ProcessDefinition {
         val xml = definitionXml.takeIf { it.trimStart().startsWith("<") }
             ?: throw IllegalArgumentException("Process definitions must be deployed as BPMN XML")
-        val json = processDefinitionValidator.validateAndParse(BpmnXmlCodec.xmlToInternalJson(xml, objectMapper))
+        val json = try {
+            processDefinitionValidator.validateAndParse(BpmnXmlCodec.xmlToInternalJson(xml, objectMapper))
+        } catch (_: com.fasterxml.jackson.core.exc.StreamConstraintsException) {
+            throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, "Process definition JSON exceeds supported read constraints")
+        }
         json.path("nodes").forEach { node ->
             try { extensionContract?.validateDeployment(node) }
             catch (error: com.easy.bpm.extensions.runtime.ExtensionRuntimeException) {
