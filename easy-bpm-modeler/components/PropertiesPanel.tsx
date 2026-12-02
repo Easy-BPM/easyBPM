@@ -1319,6 +1319,13 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         )}
         {selectedNode.type === 'service-task' && (
            <div className="border-t border-slate-100 pt-6 space-y-6">
+             {Object.prototype.hasOwnProperty.call(selectedNode.data.preservedConfig || {}, 'extensionInvocation') ? (
+               <section className="space-y-2 px-4" aria-label="Read-only extension runtime configuration">
+                 <h3 className="text-xs font-semibold">Trusted JVM Action · read-only</h3>
+                 <p className="text-xs text-slate-500">This task contains an imported extension runtime configuration. Its exact configuration is preserved when saving or exporting BPMN.</p>
+                 <p className="text-xs text-slate-500">Generic custom Action authoring is not available in this Modeler. Edit runtime configuration in BPMN XML or through a trusted deployment tool. Labels and the process layout remain editable.</p>
+               </section>
+             ) : <>
              <div className="px-4">
                <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">Variable Attribution</label>
                <p className="text-[10px] text-slate-400 mt-1">Map and assign values to process variables.</p>
@@ -1327,6 +1334,7 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
                {renderVarList('Input Mappings', 'inputVariables', <LogIn className="w-3.5 h-3.5 text-blue-500" />)}
                {renderVarList('Output Mappings', 'outputVariables', <LogOut className="w-3.5 h-3.5 text-green-500" />)}
              </div>
+             </>}
            </div>
         )}
         {selectedNode.type === 'call-activity' && (

@@ -28,10 +28,14 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-jpa")
     implementation("org.postgresql:postgresql:42.7.13")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
+    implementation("io.micrometer:micrometer-core")
+    implementation(project(":extension-sdk"))
     implementation(project(":"))
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:postgresql:1.19.7")
     testImplementation("org.testcontainers:junit-jupiter:1.19.7")
+    testImplementation("org.testcontainers:rabbitmq:1.19.7")
+    testImplementation(project(":extension-example"))
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

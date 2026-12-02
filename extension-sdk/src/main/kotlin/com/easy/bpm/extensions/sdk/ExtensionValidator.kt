@@ -38,7 +38,7 @@ object ExtensionValidator {
                 if (field.type == "secret-reference" && !secretsAllowed) issue("$at.type", "SECRET_REFERENCE_NOT_ALLOWED")
             }
         }
-        if (descriptor.schemaVersion != 1) issue("schemaVersion", "INVALID_SCHEMA_VERSION")
+        if (descriptor.schemaVersion !in 1..2) issue("schemaVersion", "INVALID_SCHEMA_VERSION")
         if (!isExtensionId(descriptor.id)) issue("id", "INVALID_ID")
         if (versionParts(descriptor.version) == null) issue("version", "INVALID_VERSION")
         text(descriptor.name, "name", 120, true)
@@ -52,7 +52,8 @@ object ExtensionValidator {
             if (!seen.add(action.id)) issue("$at.id", "DUPLICATE_ID")
             text(action.name, "$at.name", 120, true)
             text(action.description, "$at.description", 2000)
-            if (action.kind != "http") issue("$at.kind", "INVALID_ACTION_KIND")
+            val expectedKind = if (descriptor.schemaVersion == 2) "jvm" else "http"
+            if (action.kind != expectedKind) issue("$at.kind", "INVALID_ACTION_KIND")
             fields(action.configuration, "$at.configuration", true)
             fields(action.inputs, "$at.inputs", false)
             fields(action.outputs, "$at.outputs", false)

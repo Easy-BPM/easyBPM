@@ -21,7 +21,8 @@ class ProcessServiceTaskHandler(
     private val rabbitPublisher: RabbitPublisher,
     private val objectMapper: ObjectMapper,
     private val variableManager: ProcessVariableManager,
-    private val timelineService: ProcessInstanceTimelineService
+    private val timelineService: ProcessInstanceTimelineService,
+    private val extensionEntry: com.easy.bpm.extensions.runtime.ExtensionEntryService? = null
 ) {
     fun handleApiTask(instance: ProcessInstance, node: JsonNode) {
         val config = node.get("properties")
@@ -42,6 +43,10 @@ class ProcessServiceTaskHandler(
     }
 
     fun handleServiceTaskNode(instance: ProcessInstance, node: JsonNode): ServiceTaskHandlingResult {
+        if (node.path("config").has("extensionInvocation")) {
+            requireNotNull(extensionEntry) { "Extension runtime is unavailable" }.enter(instance, node)
+            return ServiceTaskHandlingResult.WAIT_FOR_WORKER
+        }
         val config = resolveConfig(instance, node)
 
         failForRequestedSimulation(config)

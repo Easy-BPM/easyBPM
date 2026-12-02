@@ -16,6 +16,13 @@ spring:
     username: ${EASY_BPM_WORKER_RABBITMQ_USERNAME:easybpm}
     password: ${EASY_BPM_WORKER_RABBITMQ_PASSWORD:easybpm}
 
+easybpm:
+  extensions:
+    runtime:
+      enabled: ${EASYBPM_EXTENSIONS_RUNTIME_ENABLED:false}
+      concurrency: ${EASYBPM_EXTENSIONS_RUNTIME_CONCURRENCY:4}
+      admission-wait-seconds: ${EASYBPM_EXTENSIONS_ADMISSION_WAIT_SECONDS:120}
+
 server:
   port: ${EASY_BPM_WORKER_PORT:0}
 

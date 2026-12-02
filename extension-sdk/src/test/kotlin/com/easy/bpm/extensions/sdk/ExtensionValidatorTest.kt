@@ -24,7 +24,7 @@ class ExtensionValidatorTest {
         assertContains(codes(descriptor().copy(description = "d".repeat(2001))), "LIMIT_EXCEEDED")
         listOf("a", "Org.example", "org..example", "../secret", "é.example").forEach { assertContains(codes(descriptor().copy(id = it)), "INVALID_ID") }
         assertContains(codes(descriptor().copy(name = " ")), "REQUIRED_FIELD")
-        assertContains(codes(descriptor().copy(schemaVersion = 2)), "INVALID_SCHEMA_VERSION")
+        assertContains(codes(descriptor().copy(schemaVersion = 3)), "INVALID_SCHEMA_VERSION")
     }
     @Test fun `actions fields and diagnostics are bounded and duplicate identities rejected`() {
         val action = ActionDescriptor("lookup", "Lookup")

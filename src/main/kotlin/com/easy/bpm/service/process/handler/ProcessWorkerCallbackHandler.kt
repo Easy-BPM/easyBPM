@@ -39,6 +39,7 @@ class ProcessWorkerCallbackHandler(
         if (!acceptsCallback(instance, nodeId)) return null
         val definition = parseDefinition(instance.processDefinition.definitionJson)
         val node = findNode(definition, nodeId)
+        if (node.path("config").has("extensionInvocation")) return null
         try {
             serviceTaskOutputMapper.applyOutputMappings(instance, node, outputs)
         } catch (_: IllegalArgumentException) {
@@ -73,6 +74,9 @@ class ProcessWorkerCallbackHandler(
             ?: throw IllegalArgumentException("Process instance not found")
 
         if (!acceptsCallback(instance, nodeId)) return null
+        val definition = parseDefinition(instance.processDefinition.definitionJson)
+        val node = findNode(definition, nodeId)
+        if (node.path("config").has("extensionInvocation")) return null
         logger.info("API task failure: instanceId={}, nodeId={}", processInstanceId, nodeId)
         timelineService.record(
             processInstanceId = processInstanceId,
@@ -81,8 +85,6 @@ class ProcessWorkerCallbackHandler(
             message = errorMessage ?: "Service task failed."
         )
 
-        val definition = parseDefinition(instance.processDefinition.definitionJson)
-        val node = findNode(definition, nodeId)
         val errorBoundaryNode = navigator.findAttachedErrorBoundary(node, definition)
 
         if (errorBoundaryNode != null) {

@@ -33,7 +33,9 @@ class ProcessInstanceLifecycleManager(
     private val metricsService: MetricsService,
     private val timelineService: ProcessInstanceTimelineService,
     private val userTaskHandler: ProcessUserTaskHandler,
-    private val historicVariableArchiver: HistoricVariableArchiver
+    private val historicVariableArchiver: HistoricVariableArchiver,
+    private val extensionStore: com.easy.bpm.extensions.runtime.ExtensionInvocationStore? = null,
+    private val extensionEntry: com.easy.bpm.extensions.runtime.ExtensionEntryService? = null
 ) {
     @Transactional
     fun moveProcessNode(processInstanceId: Long, fromNode: String, toNode: String): ProcessInstance {
@@ -47,6 +49,7 @@ class ProcessInstanceLifecycleManager(
 
         val definition = parseDefinition(instance.processDefinition.definitionJson)
         val toNodeDefinition = findNode(definition, toNode)
+        extensionStore?.cancelNode(instance.id, fromNode)
 
         syncTasksForManualMove(instance, fromNode, toNode, toNodeDefinition)
 
@@ -58,6 +61,7 @@ class ProcessInstanceLifecycleManager(
         instance.updatedAt = LocalDateTime.now()
 
         val saved = processInstanceRepository.save(instance)
+        if (toNodeDefinition.path("config").has("extensionInvocation")) extensionEntry?.enter(instance, toNodeDefinition)
         timelineService.record(
             processInstanceId = processInstanceId,
             nodeId = toNode,
@@ -76,12 +80,13 @@ class ProcessInstanceLifecycleManager(
 
     @Transactional
     fun stopProcessInstance(id: Long): ProcessInstance {
-        val instance = processInstanceRepository.findById(id)
-            .orElseThrow { IllegalArgumentException("Process instance not found") }
+        val instance = processInstanceRepository.findByIdForUpdate(id)
+            ?: throw IllegalArgumentException("Process instance not found")
 
-        if (instance.status != ProcessStatus.ACTIVE) {
+        if (instance.status !in setOf(ProcessStatus.ACTIVE, ProcessStatus.WAITING)) {
             return instance
         }
+        extensionStore?.cancelProcess(id)
 
         val pendingTasks = taskRepository.findByProcessInstanceId(id)
             .filter { it.status == TaskStatus.PENDING }
@@ -107,8 +112,9 @@ class ProcessInstanceLifecycleManager(
 
     @Transactional
     fun deleteProcessInstance(id: Long) {
-        val instance = processInstanceRepository.findById(id)
-            .orElseThrow { IllegalArgumentException("Process instance not found") }
+        val instance = processInstanceRepository.findByIdForUpdate(id)
+            ?: throw IllegalArgumentException("Process instance not found")
+        extensionStore?.deleteProcess(id)
 
         val tasks = taskRepository.findByProcessInstanceId(id)
         tasks.forEach { task ->

@@ -58,5 +58,6 @@ class ExtensionCatalogConfiguration {
             ))
         ))
     ) }
-    @Bean fun extensionCatalog(providers: List<ExtensionDescriptorProvider>, mapper: ObjectMapper) = ExtensionCatalog(providers, mapper)
+    @Bean fun extensionCatalog(providers: List<ExtensionDescriptorProvider>, mapper: ObjectMapper, installed: com.easy.bpm.extensions.runtime.InstalledExtensionPackages) =
+        ExtensionCatalog(providers + ExtensionDescriptorProvider { installed.packages().map { it.descriptor } }, mapper)
 }

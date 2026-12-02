@@ -11,7 +11,9 @@ import org.springframework.stereotype.Component
 class ProcessDeploymentService(
     private val processDefinitionRepository: ProcessDefinitionRepository,
     private val processDefinitionValidator: ProcessDefinitionValidator,
-    private val objectMapper: ObjectMapper
+    private val objectMapper: ObjectMapper,
+    private val extensionContract: com.easy.bpm.extensions.runtime.ExtensionRuntimeContract? = null,
+    private val extensionBindings: com.easy.bpm.extensions.runtime.ExtensionDefinitionBindings? = null
 ) {
     @Transactional
     fun deployProcess(definitionXml: String): ProcessDefinition {
@@ -19,6 +21,10 @@ class ProcessDeploymentService(
             ?: throw IllegalArgumentException("Process definitions must be deployed as BPMN XML")
         val json = processDefinitionValidator.validateAndParse(BpmnXmlCodec.xmlToInternalJson(xml, objectMapper))
         json.path("nodes").forEach { node ->
+            try { extensionContract?.validateDeployment(node) }
+            catch (error: com.easy.bpm.extensions.runtime.ExtensionRuntimeException) {
+                throw org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNPROCESSABLE_ENTITY, error.message)
+            }
             node.path("config").get("sla")?.let { policy ->
                 try {
                     require(com.easy.bpm.enum.NodeType.fromString(node.path("type").asText()) == com.easy.bpm.enum.NodeType.UserTask) { "SLA is supported only on User Tasks" }
@@ -50,6 +56,6 @@ class ProcessDeploymentService(
                 definitionJson = xml,
                 version = nextVersion
             )
-        )
+        ).also { extensionBindings?.capture(it.id, json) }
     }
 }
