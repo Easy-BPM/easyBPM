@@ -21,10 +21,31 @@ class ExtensionRuntimeContractTest {
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to mapOf("text" to "x\u0000y"), "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to mapOf("text" to "\ud800"), "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal("1e131072"), "enabled" to false, "invocation-id" to "id")) }
-        contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal("1e131071")), 262_144)
+        failure("INVALID_CONFIGURATION") { contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal("1e131071")), 262_144) }
         failure("INVALID_CONFIGURATION") { contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal("1e-16384")), 262_144) }
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to Any(), "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to null, "amount" to Double.NaN, "enabled" to false, "invocation-id" to "id")) }
+    }
+    @Test fun `PostgreSQL normalized numeric token length is bounded before inputs and outputs persist`() {
+        val accepted = listOf("1e999", "-1e998", "1e-998", "-1e-997", "0e-998", "-0e-998", "0e1000", "-0e1000", "1.00e999")
+        val rejected = listOf("1e1000", "-1e999", "1e-999", "-1e-998", "1.00e1000")
+        for (literal in accepted) {
+            contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal(literal)), 262_144)
+            val result = contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal(literal), "enabled" to false, "invocation-id" to "id"))
+            assertEquals(0, BigDecimal(literal).compareTo(result.path("amount").decimalValue()))
+        }
+        for (literal in rejected) {
+            failure("INVALID_CONFIGURATION") { contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal(literal)), 262_144) }
+            failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal(literal), "enabled" to false, "invocation-id" to "id")) }
+        }
+        // Tree conversion may normalize zero to scale zero. Validate the actual JSON node:
+        // preserving a long zero fraction is rejected; normalization to numeric 0 is safe.
+        for (literal in listOf("0e-999", "-0e-999")) {
+            failure("INVALID_CONFIGURATION") { contract.bounded(JsonNodeFactory.instance.numberNode(BigDecimal(literal)), 262_144) }
+            val result = contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal(literal), "enabled" to false, "invocation-id" to "id"))
+            assertEquals(0, result.path("amount").decimalValue().signum())
+        }
+        assertEquals(ExtensionJsonSupport.MAX_NORMALIZED_NUMBER_LENGTH, ExtensionJsonSupport.preciseMapper(mapper).factory.streamReadConstraints().maxNumberLength)
     }
     @Test fun `inclusive byte depth and output map limits without truncation`() {
         val fields = listOf(FieldDescriptor("v", "Value", "string", true))
@@ -36,6 +57,21 @@ class ExtensionRuntimeContractTest {
         failure("PAYLOAD_LIMIT") { contract.bounded(mapper.createArrayNode().add(value), 262_144) }
         val cycle = arrayListOf<Any?>(); cycle.add(cycle)
         failure("INVALID_OUTPUT") { contract.validateOutputs(action, mapOf("customer" to cycle, "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
+    }
+    @Test fun `numeric exponent array expansion uses the existing inclusive byte budgets`() {
+        val values = mapper.createArrayNode().apply { repeat(261) { add(BigDecimal("1e999")) }; add("x".repeat(879)) }
+        contract.bounded(values, 262_144)
+        val over = values.deepCopy().also { it.set(261, JsonNodeFactory.instance.textNode("x".repeat(880))) }
+        failure("PAYLOAD_LIMIT") { contract.bounded(over, 262_144) }
+        val result = mapOf("customer" to List(261) { BigDecimal("1e999") } + listOf("x".repeat(880)), "amount" to 0, "enabled" to false, "invocation-id" to "id")
+        failure("PAYLOAD_LIMIT") { contract.validateOutputs(action, result) }
+        // Zero can shrink while another number expands; both compact and normalized
+        // budgets are checked rather than adding only positive deltas.
+        val mixed = mapper.createArrayNode().add(BigDecimal("0E+1000")).add(BigDecimal("1e999"))
+        contract.bounded(mixed, 1004) // [0,<1000 digits>]
+        failure("PAYLOAD_LIMIT") { contract.bounded(mixed, 1003) }
+        contract.bounded(mapper.nodeFactory.numberNode(1.2f), 3)
+        failure("PAYLOAD_LIMIT") { contract.bounded(mapper.nodeFactory.numberNode(1.2f), 2) }
     }
     @Test fun `schema2 discovered but runtime disabled and malformed deployment configurations rejected safely`() {
         val disabled = ExtensionRuntimeContract(packages, mapper, ExtensionRuntimeProperties(false))

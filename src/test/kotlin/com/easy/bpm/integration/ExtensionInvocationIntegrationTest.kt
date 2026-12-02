@@ -36,6 +36,8 @@ class ExtensionInvocationIntegrationTest : IntegrationTestBase() {
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var jdbc: JdbcTemplate
     @Autowired lateinit var transactions: PlatformTransactionManager
+    @Autowired lateinit var contract: ExtensionRuntimeContract
+    @Autowired lateinit var installed: InstalledExtensionPackages
 
     private fun xml(loop: Boolean = false, amount: String = "0.1000000000000000001", config: String = "{}"): String = """<?xml version="1.0"?><bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:easy="https://easybpm.local/bpmn/extensions"><bpmn:process id="jvm-${UUID.randomUUID()}">
       <bpmn:startEvent id="start"/><bpmn:serviceTask id="transform"><bpmn:extensionElements><easy:node><![CDATA[{"id":"transform","type":"ServiceTask","config":{"extensionInvocation":{"extensionId":"org.example.customer","extensionVersion":"1.0.0","actionId":"transform","configuration":$config,"inputs":[{"targetName":"customer","source":"static","value":{"name":"olá"}},{"targetName":"amount","source":"static","value":$amount},{"targetName":"enabled","source":"static","value":false}],"outputs":[{"sourceName":"amount","targetVariable":"resultAmount"},{"sourceName":"enabled","targetVariable":"resultEnabled"}],"timeoutSeconds":1}}}]]></easy:node></bpmn:extensionElements></bpmn:serviceTask><bpmn:endEvent id="end"/>
@@ -123,5 +125,87 @@ class ExtensionInvocationIntegrationTest : IntegrationTestBase() {
         for (amount in listOf("1e131072", "1e-16384")) assertEquals(422, assertFailsWith<ResponseStatusException> { service.deployProcess(xml(amount = amount)) }.statusCode.value())
         assertEquals(422, assertFailsWith<ResponseStatusException> { service.deployProcess(xml(config = "{\"prefix\":\"\\u0000\"}")) }.statusCode.value())
         assertEquals(422, assertFailsWith<ResponseStatusException> { service.deployProcess(xml(config = "{\"credential\":\"PERSONAL_OR_LITERAL\"}")) }.statusCode.value())
+    }
+    @Test fun `numeric normalized token boundary survives actual PostgreSQL snapshot result and replay reads`() {
+        val action = installed.find("org.example.customer", "1.0.0")!!.descriptor.actions.single()
+        val accepted = listOf("1e999", "-1e998", "1e-998", "-1e-997", "0e-998", "-0e-998", "0e1000", "-0e1000", "1.00e999")
+        for (literal in accepted) {
+            val definition = service.deployProcess(xml(amount = literal))
+            val process = service.startProcessInstance(definition.id)
+            val id = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=?", UUID::class.java, process.id)!!
+            // A new query reads PostgreSQL's normalized text, not the original in-memory snapshot.
+            val reloaded = store.get(id)!!
+            assertEquals(0, BigDecimal(literal).compareTo(reloaded.snapshot.path("inputs").path("amount").decimalValue()))
+            val normalizedInput = jdbc.queryForObject("SELECT snapshot->'inputs'->>'amount' FROM extension_invocation WHERE id=?", String::class.java, id)!!
+            assertTrue(normalizedInput.length <= ExtensionJsonSupport.MAX_NORMALIZED_NUMBER_LENGTH, literal)
+            val current = store.claim(id, 1)!!
+            val output = contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal(literal), "enabled" to false, "invocation-id" to id.toString()))
+            assertTrue(store.finish(id, 1, current.fence!!, output, null))
+            assertEquals("SUCCEEDED", store.get(id)!!.state)
+            assertEquals(0, BigDecimal(literal).compareTo(store.get(id)!!.result!!.path("amount").decimalValue()))
+            // Recovery-style lookup has to remain readable before and after application.
+            assertTrue(store.recoverable().any { it.id == id })
+            apply.apply(id)
+            assertTrue(store.get(id)!!.applied)
+            assertEquals(ProcessStatus.COMPLETED, instances.findById(process.id).orElseThrow().status)
+        }
+    }
+    @Test fun `overlong normalized numbers reject safely before deployment and output persistence`() {
+        val action = installed.find("org.example.customer", "1.0.0")!!.descriptor.actions.single()
+        val rejected = listOf("1e1000", "-1e999", "1e-999", "-1e-998", "1.00e1000")
+        for (literal in rejected) {
+            val before = jdbc.queryForObject("SELECT count(*) FROM extension_invocation", Long::class.java)
+            val error = assertFailsWith<ResponseStatusException> { service.deployProcess(xml(amount = literal)) }
+            assertEquals(422, error.statusCode.value())
+            assertEquals(before, jdbc.queryForObject("SELECT count(*) FROM extension_invocation", Long::class.java))
+            val outputError = assertFailsWith<ExtensionRuntimeException> { contract.validateOutputs(action, mapOf("customer" to null, "amount" to BigDecimal(literal), "enabled" to false, "invocation-id" to "id")) }
+            assertEquals("INVALID_OUTPUT", outputError.code)
+        }
+        val rawNumeric = "1" + "0".repeat(1000)
+        assertEquals(422, assertFailsWith<ResponseStatusException> { service.deployProcess(xml(amount = rawNumeric)) }.statusCode.value())
+        // A legacy value outside the new runtime policy is a controlled configuration error,
+        // not an unhandled Jackson exception when binding process-variable JSONB.
+        val (process, pending) = start()
+        jdbc.update("INSERT INTO process_variable(process_instance_id,name,value) VALUES(?,?,CAST(? AS jsonb))", process, "legacy-large-number", "1e1000")
+        val bindingError = assertFailsWith<ExtensionRuntimeException> { TransactionTemplate(transactions).execute { store.variableSnapshot(process) } }
+        assertEquals("INVALID_CONFIGURATION", bindingError.code)
+        service.moveProcessNode(process, "transform", "end")
+        service.moveProcessNode(process, "end", "transform")
+        val newId = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=? AND active=true", UUID::class.java, process)!!
+        assertEquals("PENDING", store.get(newId)!!.state, "Unrelated legacy numeric data must not prevent a static Action entry")
+        jdbc.update("DELETE FROM process_variable WHERE process_instance_id=? AND name=?", process, "legacy-large-number")
+        service.stopProcessInstance(process)
+        assertEquals("CANCELLED", store.get(pending.id)!!.state)
+        val boundXml = xml().replace("\"targetName\":\"amount\",\"source\":\"static\",\"value\":0.1000000000000000001", "\"targetName\":\"amount\",\"source\":\"variable\",\"value\":\"legacyAmount\"")
+        val definition = service.deployProcess(boundXml)
+        val boundProcess = service.startProcessInstance(definition.id, mapOf("legacyAmount" to BigDecimal("1e1000")))
+        val failedId = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=?", UUID::class.java, boundProcess.id)!!
+        assertEquals("FAILED", store.get(failedId)!!.state)
+        assertEquals("INVALID_CONFIGURATION", store.get(failedId)!!.failureCode)
+    }
+    @Test fun `numeric array normalization byte boundary persists without SQL constraint bypass`() {
+        val values = mapper.createArrayNode().apply { repeat(261) { add(BigDecimal("1e999")) }; add("x".repeat(879)) }
+        val body = xml().replace("{\"name\":\"olá\"}", mapper.writeValueAsString(values))
+        val definition = service.deployProcess(body)
+        val process = service.startProcessInstance(definition.id)
+        val id = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=?", UUID::class.java, process.id)!!
+        val saved = store.get(id)!!
+        assertEquals(262, saved.snapshot.path("inputs").path("customer").size())
+        val normalizedText = jdbc.queryForObject("SELECT (snapshot->'inputs'->'customer')::text FROM extension_invocation WHERE id=?", String::class.java, id)!!
+        assertEquals(262_144 + 261, normalizedText.length) // JSONB adds a space after each comma.
+        val tooLarge = values.deepCopy().also { it.set(261, mapper.nodeFactory.textNode("x".repeat(880))) }
+        val badBody = xml().replace("{\"name\":\"olá\"}", mapper.writeValueAsString(tooLarge))
+        val deploymentError = assertFailsWith<ResponseStatusException> { service.deployProcess(badBody) }
+        assertEquals(422, deploymentError.statusCode.value())
+        assertTrue(deploymentError.reason.orEmpty().contains("PAYLOAD_LIMIT"))
+        val action = installed.find("org.example.customer", "1.0.0")!!.descriptor.actions.single()
+        val result = contract.validateOutputs(action, mapOf("customer" to List(261) { BigDecimal("1e999") } + listOf("x".repeat(879)), "amount" to 0, "enabled" to false, "invocation-id" to id.toString()))
+        val claimed = store.claim(id, 1)!!
+        assertTrue(store.finish(id, 1, claimed.fence!!, result, null))
+        assertEquals(262, store.get(id)!!.result!!.path("customer").size())
+        apply.apply(id)
+        assertTrue(store.get(id)!!.applied)
+        val error = assertFailsWith<ExtensionRuntimeException> { contract.validateOutputs(action, mapOf("customer" to List(261) { BigDecimal("1e999") } + listOf("x".repeat(880)), "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
+        assertEquals("PAYLOAD_LIMIT", error.code)
     }
 }

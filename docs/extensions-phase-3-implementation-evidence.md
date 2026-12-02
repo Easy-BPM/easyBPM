@@ -42,3 +42,19 @@ Independent QA inspected work in progress and confirmed JSONB-incompatible value
 Remaining review should scrutinize transactional/fencing/incident-retry paths, deployment binding authorization and mapping atomicity, including malformed/stale requests. Generic process/catalog/incident authorization uses existing guards; the real runtime integration fixture disables security locally and is not evidence of end-user authorization on its own. Existing filter-chain regression tests remain in the baseline, but no new exhaustive phase-3 authorization matrix is claimed.
 
 This is not a load/HA/capacity certification. Broker/backend/worker recovery is covered through durable-state/failure tests; no complete orchestration kill/restart matrix or cross-host clock-skew rehearsal was run. Direct JSONB precision tests do not imply that all pre-existing query/UI number rendering was fixed. Unknown external outcomes still require operator judgment and idempotency-aware retry.
+
+## PR #100 independent-review follow-up — BUG-2
+
+The independent review of commit `702f544f2` returned `CHANGES_REQUESTED` for BUG-2 (AC-3/AC-5): exponent-form numbers such as `1e1000` passed compact JSON checks, but PostgreSQL expanded them into tokens longer than Jackson's 1,000-character reader limit. Accepted snapshots/results could therefore fail after persistence or become unreadable during recovery. The original QA report remains unchanged; this section records developer remediation, not a fresh approval.
+
+The fix retains bounded readers and rejects a numeric value before persistence when its normalized plain-number representation exceeds 1,000 characters, including sign/decimal characters. Length is calculated from the serialized numeric literal's precision/scale without allocating expanded strings. Both compact JSON and normalized numeric JSON must fit the existing value/snapshot/output byte budgets; arrays of valid exponent tokens cannot bypass those budgets and trigger the ledger's SQL size constraint. Numeric compatibility violations use `INVALID_CONFIGURATION` / `INVALID_OUTPUT`; aggregate size violations remain `PAYLOAD_LIMIT`.
+
+The new runtime's precise reader explicitly retains the 1,000-character limit. Input binding queries only validated referenced variables, so unrelated legacy values are unaffected. An incompatible referenced legacy value becomes a controlled configuration failure. Oversized definition JSON numeric tokens return safe 422 responses instead of an unhandled read-constraint exception. No applied migration, frontend, standalone SDK or worker execution contract was changed.
+
+Regression evidence includes positive/negative/fractional/scaled-zero boundaries; actual PostgreSQL snapshot/result reload and recovery-style application; safe rejection one character over; exact 256 KiB normalized exponent-array acceptance and one-byte-over rejection; output validation; and unrelated/bound legacy variable handling. Zero normalization and floating-point serialization are measured using the actual JSON representation rather than binary floating-point expansion.
+
+- Targeted contract plus PostgreSQL invocation regression command passed **14 tests**, zero failures/errors, in 36 seconds.
+- Final full command `./gradlew.bat test :extension-sdk:build :extension-example:build bootJar :worker:bootJar --console=plain` passed **BUILD SUCCESSFUL in 2m49s** after the final scalar/aggregate fix. Backend: **586 tests, zero failures/errors, five existing skips**. Worker: **18 tests, zero failures/errors/skips**. SDK: **15 tests, passed**. Independent example: **one test, passed**. These counts supersede the earlier implementation baseline above.
+- `git diff --check` passed. Production/test source was frozen after this run; only this evidence entry was added afterward.
+
+Next role: independent QA must review the final fix and issue a fresh verdict. No commit, push or pull-request update was performed by the implementation agent.
