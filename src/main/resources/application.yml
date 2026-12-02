@@ -96,6 +96,11 @@ easybpm:
         easybpm-admin-secrets-manage: MANAGE_SECRETS
         easybpm-admin-api-clients-read: VIEW_API_CLIENTS
         easybpm-admin-api-clients-manage: MANAGE_API_CLIENTS
+  extensions:
+    runtime:
+      enabled: ${EASYBPM_EXTENSIONS_RUNTIME_ENABLED:false}
+      concurrency: ${EASYBPM_EXTENSIONS_RUNTIME_CONCURRENCY:4}
+      admission-wait-seconds: ${EASYBPM_EXTENSIONS_ADMISSION_WAIT_SECONDS:120}
   api-clients:
     audit-retention-days: ${EASYBPM_API_CLIENT_AUDIT_RETENTION_DAYS:90}
     audit-retention-cron: "${EASYBPM_API_CLIENT_AUDIT_RETENTION_CRON:0 15 2 * * *}"

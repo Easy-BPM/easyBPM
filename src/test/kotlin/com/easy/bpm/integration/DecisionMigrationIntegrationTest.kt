@@ -18,7 +18,7 @@ class DecisionMigrationIntegrationTest {
                     sql.execute("insert into process_instance(id,process_definition_id,status,created_at,updated_at) values (10,1,'ACTIVE',now(),now())")
                 }
             }
-            assertEquals(1, Flyway.configure().dataSource(pg.jdbcUrl, pg.username, pg.password).load().migrate().migrationsExecuted)
+            assertEquals(1, Flyway.configure().dataSource(pg.jdbcUrl, pg.username, pg.password).target("48").load().migrate().migrationsExecuted)
             DriverManager.getConnection(pg.jdbcUrl, pg.username, pg.password).use { connection ->
                 connection.createStatement().use { sql ->
                     sql.execute("insert into decision_definition(decision_key,name,version,state,dmn_xml,created_at) values ('key','name',1,'PUBLISHED','<xml/>',now())")

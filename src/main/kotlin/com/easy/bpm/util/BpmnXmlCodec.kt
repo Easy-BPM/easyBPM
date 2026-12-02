@@ -100,7 +100,7 @@ object BpmnXmlCodec {
 
     private fun extensionJson(element: Element, localName: String, objectMapper: ObjectMapper): JsonNode? =
         element.getElementsByTagNameNS(EASY_NS, localName).item(0)?.textContent?.takeIf { it.isNotBlank() }?.let {
-            objectMapper.readTree(it)
+            objectMapper.reader().with(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_INTEGER_FOR_INTS).readTree(it)
         }
 
     private fun readBounds(doc: org.w3c.dom.Document): Map<String, Bounds> {

@@ -1,0 +1,44 @@
+# Trusted JVM runtime — implementation evidence
+
+Source [#96](https://github.com/Easy-BPM/easyBPM/issues/96), epic #93. Branch `codex/96-extension-runtime`, based on merged master `40179b64d`. Date: 2026-12-02. This document records implementation/testing, not independent QA approval.
+
+## Delivered
+
+- Standalone schema-2 JVM SPI with exact ServiceLoader packages, immutable discovery/validation, typed values and restricted execution context; schema-1 HTTP remains supported.
+- Independent example module/JAR, Java/Kotlin consumers and a real external-classpath packaging smoke procedure.
+- Server-owned deployment descriptor bindings and durable per-entry UUID invocation/attempt ledger in V49; transactional snapshots, DB-clock claims/deadlines, fencing, stored results, bounded scanners and manual incident retry.
+- Actual worker execution with bounded concurrency, no unbounded admission queue, workspace-only declared secret references, safe reason codes and direct-secret output rejection.
+- Atomic backend output application/advancement, safe incidents/error boundaries, stale legacy callback rejection and synchronous move/stop/delete invalidation. WAITING processes can be stopped as well as ACTIVE processes.
+- Narrow Modeler import/export preservation/read-only guidance for JVM config, without generic JVM authoring or installation UI.
+
+The runtime is disabled by default. No production enablement/deployment, published package registry, arbitrary executable upload, global payload-hardening implementation or Client SDK is included. #56 and operational/load validation remain production prerequisites.
+
+## AC evidence
+
+| AC | Evidence |
+|---|---|
+| AC-1 | SDK Java/Kotlin runtime tests, ServiceLoader failure isolation and independent example packaging/classloader test. Core/worker production dependency graphs do not include the example. |
+| AC-2 | Exact package registry, executor/schema/API validation, fingerprint and coexistence/duplicate SDK checks; worker missing/mismatch tests; actual packaged backend and worker discovered the external JAR through PropertiesLauncher. |
+| AC-3 | Contract tests cover UTF-8 byte boundaries, depth/cycles, strict types, JSONB Unicode/numeric compatibility, unsafe references and fingerprints. Actual worker tests cover workspace access, denial of undeclared/private secret use and direct secret canaries. Ledger/input binding and database output precision are tested directly; generic Hibernate-backed variable-query precision is a disclosed pre-existing limitation. |
+| AC-4 | Real PostgreSQL/RabbitMQ process-API/worker tests execute installed example and test provider, apply typed output, safe failure/invalid output, timeout and an attached error boundary. The documented BPMN example is also executed through the real API/broker/worker path. |
+| AC-5 | PostgreSQL CAS contention, stored-result replay, loop reentry UUID, expired claim/unknown outcome, pinned concurrent retry with one 409, stale fence rejection, rollback and move-away/back/WAITING stop/delete tests. Worker tests cover bounded capacity and uncertain result persistence without a second finish. Recovery tests reconstruct durable states rather than asserting orchestrator power-loss or external exactly-once guarantees. |
+| AC-6 | Existing HTTP/phase-2 test suites remain in the full baseline. Runtime-off/malformed-notification worker tests and catalog/schema regressions pass. V49 upgrades a populated V48 database with active-entry uniqueness and cascading cleanup; the old DMN migration fixture remains explicitly scoped to V48. Actual Modeler browser test preserves unknown runtime config offline and leaves legacy assignment behavior intact. |
+| AC-7 | SDK/example/backend/worker checks, Modeler lint/build/desktop preservation check, operator guide and diagrams are included. Independent final QA is pending; keep the PR in draft. |
+
+## Validation and corrections
+
+Java 21; Docker PostgreSQL 16 and RabbitMQ 3.13 containers were used for real integration checks. SDK tests: 15 passed. Example packaging test: one passed. The complete backend/worker run was repeated after correcting the legacy lock-lookup test expectation, scoping the previous DMN migration test to its intended V48 target, and verifying completed precision in historic variables rather than the emptied active-variable table.
+
+Modeler `npm run lint`, `npm run build`, `npm run build:desktop` and `node tests/extensions-runtime-preservation-ui.mjs` passed. Chrome used the current bundled Playwright via `NODE_PATH`; an initial outdated bundle path was corrected. Existing large-bundle/compiler/Gradle deprecation warnings remain. Interactive Electron packaging was not tested.
+
+`extension-example/test-classpath-install.ps1 -JavaHome <Java21>` passed for **both actual executable backend and worker JARs**. It verified the external example descriptor over loopback, using a dedicated PostgreSQL container and execution disabled. Its owned processes/container were cleaned up. The independent example's actual execution is covered separately by the broker integration tests.
+
+Final command `./gradlew.bat test :extension-sdk:build :extension-example:build bootJar :worker:bootJar --console=plain` completed **BUILD SUCCESSFUL in 2m48s** after all corrections. Final XML reports: backend **581 tests, zero failures/errors, five pre-existing skips**; worker **18 tests, zero failures/errors/skips**; SDK **15 tests, zero failures/errors/skips**; external example **one test, passed**. No production edits followed this run. `git diff --cached --check` passed after whitespace normalization. Generated JARs, logs, build output and dependency directories are excluded from the commit.
+
+## Independent QA status and limits
+
+Independent QA inspected work in progress and confirmed JSONB-incompatible values/descriptor metadata needed prevalidation; fixes and tests were added. The coordinator also identified and fixed Modeler config loss. The implementation and QA agents reached their account usage limit before a final independent pass. The coordinator completed the remaining test corrections, stop-state regression, packaging smoke and documentation. **There is no final independent APPROVED_FOR_HUMAN_REVIEW verdict for phase 3.** Do not reuse phase-2 approval. A fresh review against AC-1 through AC-7 is required before taking the PR out of draft.
+
+Remaining review should scrutinize transactional/fencing/incident-retry paths, deployment binding authorization and mapping atomicity, including malformed/stale requests. Generic process/catalog/incident authorization uses existing guards; the real runtime integration fixture disables security locally and is not evidence of end-user authorization on its own. Existing filter-chain regression tests remain in the baseline, but no new exhaustive phase-3 authorization matrix is claimed.
+
+This is not a load/HA/capacity certification. Broker/backend/worker recovery is covered through durable-state/failure tests; no complete orchestration kill/restart matrix or cross-host clock-skew rehearsal was run. Direct JSONB precision tests do not imply that all pre-existing query/UI number rendering was fixed. Unknown external outcomes still require operator judgment and idempotency-aware retry.

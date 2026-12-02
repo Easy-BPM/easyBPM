@@ -36,6 +36,10 @@ class AmqpConfig {
     @Bean
     fun serviceTaskRequestsQueue() = Queue(SERVICE_TASK_REQUESTS_QUEUE, true)
 
+    @Bean fun extensionActionRequestsQueue() = Queue("extension-action-requests", true)
+    @Bean fun extensionActionBinding(@Qualifier("extensionActionRequestsQueue") queue: Queue, exchange: TopicExchange): Binding =
+        BindingBuilder.bind(queue).to(exchange).with("extension.action.request")
+
     @Bean
     fun serviceTaskRetryQueue() = Queue(
         SERVICE_TASK_RETRY_QUEUE,

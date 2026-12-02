@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:easy="https://easybpm.local/bpmn/extensions" targetNamespace="https://easybpm.local/examples">
+  <bpmn:process id="extension-customer-example" name="Trusted customer Action" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:serviceTask id="transform" name="Transform customer">
+      <bpmn:extensionElements>
+        <easy:node><![CDATA[{
+          "id":"transform","type":"ServiceTask","name":"Transform customer",
+          "config":{"extensionInvocation":{
+            "extensionId":"org.example.customer","extensionVersion":"1.0.0","actionId":"transform",
+            "configuration":{"prefix":"Customer: "},
+            "inputs":[
+              {"targetName":"customer","source":"static","value":{"name":"Ana","items":[0,false,null]}},
+              {"targetName":"amount","source":"static","value":17.50},
+              {"targetName":"enabled","source":"static","value":false}
+            ],
+            "outputs":[
+              {"sourceName":"customer","targetVariable":"transformedCustomer"},
+              {"sourceName":"amount","targetVariable":"amount"},
+              {"sourceName":"enabled","targetVariable":"enabled"},
+              {"sourceName":"invocation-id","targetVariable":"externalIdempotencyKey"}
+            ],"timeoutSeconds":30
+          }}
+        }]]></easy:node>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="first" sourceRef="start" targetRef="transform"/>
+    <bpmn:sequenceFlow id="last" sourceRef="transform" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

@@ -532,6 +532,10 @@ class TaskService(
         node: JsonNode,
         definition: JsonNode
     ) {
+        if (node.path("config").has("extensionInvocation")) {
+            executionEngine.executeNodes(listOf(node.get("id").asText()), instance, definition)
+            return
+        }
         val config = node.get("config")
 
         // If service task declares "variables", treat as internal (auto-execute)

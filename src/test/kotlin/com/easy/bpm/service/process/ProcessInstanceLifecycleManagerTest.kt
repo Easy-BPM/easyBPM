@@ -100,7 +100,7 @@ class ProcessInstanceLifecycleManagerTest : FunSpec() {
             val instance = ProcessInstance(id = 10, processDefinition = definition, status = ProcessStatus.CANCELLED)
             val task = Task(id = 22, processInstanceId = 10, nodeId = "task")
 
-            every { processInstanceRepository.findById(10) } returns Optional.of(instance)
+            every { processInstanceRepository.findByIdForUpdate(10) } returns instance
             every { taskRepository.findByProcessInstanceId(10) } returns listOf(task)
             every { taskVariableRepository.deleteByTaskId(22) } returns 1
             every { taskRepository.deleteByProcessInstanceId(10) } returns 1

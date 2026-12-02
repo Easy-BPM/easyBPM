@@ -1,6 +1,6 @@
 package com.easy.bpm.extensions.sdk
 
-/** Experimental data-only v1 contract. No executor, credential value or runtime expression is carried here. */
+/** Version 1 describes HTTP authoring metadata; version 2 describes trusted JVM actions. No code or credential value is carried here. */
 data class ExtensionDescriptor @JvmOverloads constructor(
     val schemaVersion: Int = 1,
     val id: String,

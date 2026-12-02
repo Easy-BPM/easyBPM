@@ -27,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController
 class IncidentController(
     private val incidentService: IncidentService,
     private val slaService: com.easy.bpm.service.task.TaskSlaService? = null,
-    private val decisionRetryService: com.easy.bpm.decision.DecisionIncidentRetryService? = null
+    private val decisionRetryService: com.easy.bpm.decision.DecisionIncidentRetryService? = null,
+    private val extensionRetryService: com.easy.bpm.extensions.runtime.ExtensionIncidentRetryService? = null
 ) {
     @GetMapping
     @Operation(summary = "List incidents", description = "Retrieve incidents with optional status, source, and process instance filters")
@@ -116,6 +117,7 @@ class IncidentController(
         try {
             val source = incidentService.getIncident(id)?.source
             ResponseEntity.ok(when {
+                incidentService.getIncident(id)?.externalReferenceId?.startsWith("extension_invocation:") == true && extensionRetryService != null -> extensionRetryService.retry(id, principal?.username)
                 source == IncidentSource.DECISION_TASK && decisionRetryService != null -> decisionRetryService.retry(id, principal?.username ?: "system")
                 source == IncidentSource.SLA && slaService != null -> slaService.retry(id, principal?.username ?: "system")
                 else -> incidentService.retryWorkerIncident(id, principal?.username ?: request?.requestedBy)

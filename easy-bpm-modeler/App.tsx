@@ -742,7 +742,11 @@ const App: React.FC = () => {
       }
 
        if (node.type === 'service-task') {
-         base.config = {
+         // The generic assignment editor does not understand trusted JVM runtime config.
+         // Preserve it verbatim rather than replacing it with legacy mapping arrays.
+         base.config = Object.prototype.hasOwnProperty.call(node.data.preservedConfig || {}, 'extensionInvocation')
+           ? node.data.preservedConfig
+           : {
            inputs: (node.data.inputVariables || []).map(v => ({
               targetName: String(v.name || ''),
               type: v.type,
@@ -1202,7 +1206,7 @@ const App: React.FC = () => {
         Object.assign(newNode.data, restoreApiTaskData(node));
       }
 
-       if (type === 'service-task' && node.config) {
+       if (type === 'service-task' && node.config && !Object.prototype.hasOwnProperty.call(node.config, 'extensionInvocation')) {
          if (node.config.inputs) {
            newNode.data.inputVariables = (node.config.inputs || []).map((i: any) => ({
              id: Math.random().toString(36).substr(2, 9),
