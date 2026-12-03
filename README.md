@@ -229,3 +229,5 @@ The Keycloak option imports the `easybpm` realm from `deploy/keycloak/easybpm-re
 
 For external system integrations, create a scoped, expiring EasyBPM service credential from **Admin → API Clients**. See [EasyBPM API clients](docs-site-working/docs/api-clients.md) for credential storage, rotation, revocation, auditing, and Keycloak administration roles.
 
+The experimental [TypeScript Client SDK](client-sdk/README.md) provides typed process, task and message operations for external applications, using credentials supplied by your backend service. It is separate from the JVM SDK used to install trusted Extensions.
+

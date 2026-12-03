@@ -1,0 +1,17 @@
+{
+  "name": "@easy-bpm/client",
+  "version": "0.1.0",
+  "description": "Typed external application client for the EasyBPM API",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md", "examples/journey.ts"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "check:examples": "tsc -p examples/tsconfig.json",
+    "check:package": "node test/packed-consumer.mjs",
+    "prepack": "npm run build"
+  },
+  "devDependencies": { "typescript": "6.0.3" }
+}
