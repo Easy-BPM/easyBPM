@@ -1,64 +1,64 @@
 # Independent QA — Trusted JVM Action runtime
 
-Source: issue [#96](https://github.com/Easy-BPM/easyBPM/issues/96), epic #93, pull request [#100](https://github.com/Easy-BPM/easyBPM/pull/100). Reviewed 2026-12-02 against [the approved specification](extensions-phase-3-spec.md), including the durable-notification acknowledgement refinement. Reviewed commit **`702f544f2cf6d0c94f5300c3238c52a505e3672a`**, based on `40179b64d`. This is a fresh independent phase-3 review, not reuse of a prior phase approval.
+Source: issue [#96](https://github.com/Easy-BPM/easyBPM/issues/96), epic #93, [PR #100](https://github.com/Easy-BPM/easyBPM/pull/100). Latest independent pass: 2026-12-02, exact commit **`22d882dbf2e6f1c4c3a9b26cbc88fa99268b5802`**, base `40179b64d`. Reviewed against [the approved specification](extensions-phase-3-spec.md), including durable-notification acknowledgement. The initial pass at `702f544f2` requested changes for BUG-2; this fresh pass confirms that correction and identifies BUG-3.
 
-## Findings
+## Blocking finding
 
-### BUG-2 — P2 — Accepted JSON numbers cannot be reloaded from the invocation ledger
+### BUG-3 — P2 — Malformed variable names bypass controlled runtime validation
 
-Affected criteria: **AC-3, AC-5**. Blocking for the current bounded runtime contract.
+Affected criterion: **AC-3**. Introduced by referenced-variable SQL filtering in the BUG-2 fix.
 
-`ExtensionJsonSupport.validate` accepts `BigDecimal("1e1000")`: its serialized representation is `1E+1000`, it fits the byte/depth/PostgreSQL numeric limits, and no validation error occurs. PostgreSQL JSONB normalizes that number to a 1,001-digit integer token. `ExtensionInvocationStore` reparses snapshot/result JSON using a copied ObjectMapper with precision flags, but retains Jackson's default 1,000-character numeric-token limit. That read throws `StreamConstraintsException`.
+Variable-source names are checked for text, nonblank content and length, but not Unicode/PostgreSQL text compatibility. An actual Unicode NUL in the name passes `ExtensionRuntimeContract.snapshot(config, null, pinnedAction)`. The new `ExtensionInvocationStore.variableSnapshot(process, names)` then binds it as a PostgreSQL text parameter before normal missing-variable validation. PostgreSQL rejects that parameter with SQLState **22021**. The method catches only `JsonProcessingException`, and `ExtensionEntryService` handles only `ExtensionRuntimeException`, so this persistence error escapes the controlled invocation failure path.
 
-Observed reproduction, without changing application/test source:
+Observed independent reproduction without changing application/test source:
 
-1. A standalone Java probe against the compiled runtime helper and the application's Jackson 2.21.6 called `ExtensionJsonSupport.validate(DecimalNode(BigDecimal("1e1000")), 262144, mapper)`: **accepted**.
-2. An isolated PostgreSQL 16 container executed `SELECT length(('1e1000'::jsonb)::text)` and the equivalent nested-object conversion: both returned **1001**.
-3. Parsing the resulting numeric token using the same precision-enabled ObjectMapper configuration as the ledger raised **`Number value length (1001) exceeds the maximum allowed (1000)`**.
+1. A generated Java probe constructed a declared JSON input with `source=variable` and an exact name containing an actual NUL between `bad` and `name`. The compiled contract's structural snapshot validation **accepted** it.
+2. An isolated PostgreSQL 16 database, using the application's JDBC driver, rejected the same prepared text parameter in `SELECT ?::text`: **PSQLException, SQLState 22021**.
+3. Source review confirms that accepted name reaches the new `name IN (?)` query outside the caught JSON-read exception family. Before filtering, exact-map lookup instead produced a controlled missing-variable failure.
 
-Expected: every accepted snapshot/result remains readable after the JSONB round trip, or is rejected with the predefined configuration/output validation code before persistence. Actual: an input snapshot can fail during the post-insert `get`; an accepted persisted success result can become unreadable to recovery/application. The existing regression suite does not cover exponent expansion at this boundary.
+Expected: reject the invalid reference safely before SQL, with safe 422 deployment behavior and/or controlled INVALID_CONFIGURATION at execution. Actual: structural validation accepts the binding, then a raw persistence error can occur before the intended ledger outcome exists.
 
-Diagnostic pointers: `extensions/runtime/ExtensionRuntimeContract.kt` (`ExtensionJsonSupport.validate`) and `extensions/runtime/ExtensionInvocationStore.kt` (precision-enabled mapper and row parsing).
+Pointers: `ExtensionRuntimeContract.kt` variable-source validation, `ExtensionInvocationStore.kt` filtered `variableSnapshot` query, and `ExtensionEntryService.kt` validation/query sequence. Required correction: bounded Unicode/PostgreSQL text validation for reference names, including NUL/unpaired surrogates, before SQL. Preserve valid exact names. Add deployment and defensive runtime regressions; do not broadly turn database outages into configuration errors.
 
-Required fix: choose one documented, bounded numeric policy consistent with PostgreSQL's normalized JSONB text and Jackson read constraints. Validate both inputs and executor outputs before persistence. Do not simply allow unbounded expanded numbers. Add actual PostgreSQL round-trip tests at the exact normalized-token limit and one over, including positive/negative/fractional/scaled-zero forms and snapshot/result reload after context reconstruction.
+## Resolved history
 
-The original JSONB NUL/surrogate/range/descriptor-metadata finding was corrected before this reviewed commit and is not an unresolved defect here. Other early source-review corrections were also present. No additional blocking defect was confirmed during this pass.
+**BUG-2 is resolved at the reviewed revision.** The initial independent pass observed that `1e1000` passed compact validation, PostgreSQL expanded it to 1,001 digits, and Jackson's 1,000-character numeric reader could not reload the ledger. The fix rejects overlong normalized numeric tokens before persistence and checks both compact and numerically normalized aggregate byte budgets without allocating expanded strings. The precise reader explicitly retains the bounded limit. Numeric output violations receive the safe output code; aggregate excess remains PAYLOAD_LIMIT.
 
-## Independent verification completed
+The fresh full suite independently executed all 14 contract/PostgreSQL invocation cases: positive/negative/fractional/scaled-zero boundaries, actual snapshot/result reload, recovery-style application, exact 256 KiB normalized arrays and one byte over, safe 422 handling and legacy binding behavior. A separate generated probe passed **135 scalar numeric shapes**, mixed UTF-8/floating-point/zero/exponent aggregate exact/one-over budgets and bounded-reader parsing. It compares against generated plain strings rather than copying the implementation formula.
 
-On the reviewed source, with Java 21 and Docker PostgreSQL/RabbitMQ:
+The earlier JSONB NUL/surrogate/range/descriptor-metadata correction was present and re-inspected. BUG-3 concerns reference names omitted from the persisted snapshot and subsequently used as SQL parameters.
+
+## Independent verification
+
+On exact source `22d882dbf2e6f1c4c3a9b26cbc88fa99268b5802`, Java 21 and Docker PostgreSQL/RabbitMQ:
 
 ```text
 ./gradlew.bat test :extension-sdk:build :extension-example:build bootJar :worker:bootJar --rerun-tasks --console=plain
 ```
 
-**BUILD SUCCESSFUL in 3m15s; all 29 tasks executed.** Fresh XML reports were independently inspected:
+**BUILD SUCCESSFUL in 3m10s; all 29 tasks executed.** Fresh XML reports were independently inspected:
 
 | Module | Tests | Failures | Errors | Skipped |
 |---|---:|---:|---:|---:|
-| Backend | 581 | 0 | 0 | 5 |
+| Backend | 586 | 0 | 0 | 5 |
 | Worker | 18 | 0 | 0 | 0 |
 | Extension SDK | 15 | 0 | 0 | 0 |
 | External example | 1 | 0 | 0 | 0 |
 
-The five disabled cases are the pre-existing `WorkerIntegrationTest` scenarios; they are not counted as passed. All new runtime tests actually executed, including real PostgreSQL/RabbitMQ and installed-provider execution.
+The five disabled cases are pre-existing `WorkerIntegrationTest` scenarios, not passing tests. All new runtime tests executed, including actual PostgreSQL/RabbitMQ and installed-provider execution. The passing suite did not include BUG-3's malformed-reference regression.
 
-Also independently passed:
+The prior independent pass at `702f544f2` also passed Modeler lint, web/desktop builds, actual Chrome offline runtime-config preservation and external-classpath installation for both executable backend/worker JARs. Those frontend/installation paths were unchanged by this fix and were not redundantly rerun; fresh executable JARs were built above. The earlier full baseline had 581 backend tests with the same five skips.
 
-- Modeler `npm run lint`, `npm run build`, `npm run build:desktop`.
-- `node tests/extensions-runtime-preservation-ui.mjs` in Chrome: actual Modeler offline runtime-config preservation, read-only guidance, label edits, unknown/null config and legacy assignment behavior.
-- `extension-example/test-classpath-install.ps1 -JavaHome <Java21>`: both actual executable backend and worker discovered the external example JAR through PropertiesLauncher. The smoke kept execution disabled; real execution is covered separately by broker integration tests. Its owned application processes/database container were cleaned up.
+All task-owned probe/smoke containers and application processes were removed afterward. Probe code remains only under ignored `.gradle`. QA changed no production/test source, created no commit and made no PR mutation. Parallel Client SDK issue #97 work is outside this review.
 
-The numeric reproduction used a separate task-owned temporary database, removed afterward. Probe files remain only under ignored `.gradle`; QA changed no production or test source.
+## Scope and limits
 
-## Scope reviewed and remaining limits
+Reviewed the complete phase-3 change and numeric/query follow-up: SDK/discovery/example packaging; schema-1 compatibility; server-owned exact bindings; UUID/attempt/fence claims and application; manual retry/incidents/error boundaries; workspace-secret restrictions; runtime-off defaults; V49 upgrade/deletion; and narrow Modeler preservation.
 
-Reviewed the complete 55-file change: SDK/discovery/example packaging; schema-1 compatibility; server-owned exact deployment bindings; durable UUID/attempt/fence claims and result application; manual retry and safe incident/boundary handling; secret-reference ownership/canary protections; runtime-off defaults; V49 upgrade/deletion linkage; and narrow Modeler preservation changes.
+Existing compiler/Gradle deprecation and bundle-size warnings are nonblocking. Functional durable-state tests do not certify power-loss/HA, capacity, cross-host clock skew or exactly-once external effects. Interactive Electron/installer packaging was not run. The real broker fixture disables local security; existing filter-chain regressions and source guard review provide separate authorization evidence, not an exhaustive phase-3 matrix. Generic Hibernate-backed variable-query precision remains a disclosed pre-existing limitation.
 
-Existing compiler/Gradle deprecation and large frontend-bundle warnings remain nonblocking. The generic Hibernate-backed variable-query precision limitation is disclosed separately; it does not excuse unreadable new invocation snapshots/results in BUG-2. Functional durable-state recovery tests do not certify orchestration power-loss/HA, capacity, cross-host clock skew or exactly-once external effects. Interactive Electron/installer packaging was not run. The real broker runtime fixture disables local security; existing filter-chain regressions and source guard review supply separate authorization evidence, not an exhaustive new phase-3 authorization matrix.
+## Handoff
 
-## Handoff and retest
-
-Next role: `easybpm_developer`, fix **BUG-2** without unrelated changes, preserve its identifier, and return the revised source and evidence for a **fresh independent QA pass**. Retest must include the actual JSONB numeric normalization cases, safe failure/no partial writes, restart-like snapshot/result reads, the affected full backend/worker checks, and no regression to SDK/example/legacy HTTP behavior. Passing existing tests alone does not close this defect.
+Next: `easybpm_developer` fixes **BUG-3** narrowly, retains its identifier and adds evidence, then returns a frozen revision for a **fresh independent QA pass**. Retest malformed reference Unicode at deployment/execution, valid exact-name binding, safe failure/no partial state, prior numeric boundaries and the affected full backend/worker baseline. Passing existing checks alone does not close BUG-3.
 
 CHANGES_REQUESTED

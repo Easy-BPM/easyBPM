@@ -23,6 +23,7 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
     }
     fun get(id: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE id=?", row, id).firstOrNull()
     fun variableSnapshot(process: Long, names: Set<String>? = null): Map<String, JsonNode> {
+        names?.forEach { contract.validateVariableReference(mapper.nodeFactory.textNode(it)) }
         if (names?.isEmpty() == true) return emptyMap()
         entityManager.flush()
         return try {

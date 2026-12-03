@@ -74,7 +74,7 @@ class ExtensionRuntimeContract(private val installed: InstalledExtensionPackages
             val value = when (binding.path("source").asText()) {
                 "static" -> binding.get("value") ?: fail()
                 "variable" -> {
-                    if (!binding.path("value").isTextual || binding.path("value").asText().isBlank() || binding.path("value").asText().length > 255) fail()
+                    validateVariableReference(binding.path("value"))
                     if (variables == null) null else variables[binding.path("value").asText()] ?: fail()
                 }
                 else -> fail()
@@ -97,6 +97,11 @@ class ExtensionRuntimeContract(private val installed: InstalledExtensionPackages
         }
         bounded(snapshot, 1_048_576)
         return snapshot
+    }
+    /** Source names become JDBC parameters and are not retained in the materialized input map. */
+    fun validateVariableReference(value: JsonNode) {
+        if (!value.isTextual || value.asText().isBlank() || value.asText().length > 255) fail()
+        bounded(value, 262_144)
     }
     fun validateTyped(fields: List<FieldDescriptor>, values: JsonNode, output: Boolean = false) {
         if (!values.isObject || values.size() > 100 || values.fieldNames().asSequence().any { name -> fields.none { it.id == name } }) fail(if (output) "INVALID_OUTPUT" else "INVALID_CONFIGURATION")
