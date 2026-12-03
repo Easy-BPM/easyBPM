@@ -1,0 +1,24 @@
+name: TypeScript Client SDK
+on:
+  pull_request:
+    paths: ['client-sdk/**', 'src/main/**', 'src/test/**', '.github/workflows/client-sdk.yml']
+  workflow_dispatch:
+jobs:
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: client-sdk/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci && npm test && npm run check:examples && npm run check:package && npm pack --dry-run
+        working-directory: client-sdk
+      - run: chmod +x gradlew && ./gradlew :test --tests '*ClientSdkIntegrationTest' --console=plain
+        env:
+          EASYBPM_SDK_INTEGRATION: 'true'
