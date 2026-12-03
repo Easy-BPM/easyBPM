@@ -208,4 +208,42 @@ class ExtensionInvocationIntegrationTest : IntegrationTestBase() {
         val error = assertFailsWith<ExtensionRuntimeException> { contract.validateOutputs(action, mapOf("customer" to List(261) { BigDecimal("1e999") } + listOf("x".repeat(880)), "amount" to 0, "enabled" to false, "invocation-id" to "id")) }
         assertEquals("PAYLOAD_LIMIT", error.code)
     }
+    @Test fun `invalid Unicode source names reject at deployment and fail old definitions before JDBC binding`() {
+        fun withSource(jsonName: String): String = xml().replace("\"targetName\":\"amount\",\"source\":\"static\",\"value\":0.1000000000000000001", "\"targetName\":\"amount\",\"source\":\"variable\",\"value\":$jsonName")
+        for (jsonName in listOf("\"bad\\u0000name\"", "\"bad\\ud800name\"", "\"bad\\udfffname\"")) {
+            val error = assertFailsWith<ResponseStatusException> { service.deployProcess(withSource(jsonName)) }
+            assertEquals(422, error.statusCode.value())
+            assertTrue(error.reason.orEmpty().contains("INVALID_CONFIGURATION"))
+            // Simulate a definition already persisted by the previous binary. The
+            // operator-owned descriptor binding stays valid; only its source name is old.
+            val definition = service.deployProcess(withSource("\"validSource\""))
+            jdbc.update("UPDATE process_definition SET definition_json=? WHERE id=?", withSource(jsonName), definition.id)
+            val process = service.startProcessInstance(definition.id)
+            val id = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=?", UUID::class.java, process.id)!!
+            assertEquals("FAILED", store.get(id)!!.state)
+            assertEquals("INVALID_CONFIGURATION", store.get(id)!!.failureCode)
+            apply.apply(id)
+            assertEquals(ProcessStatus.FAILED, instances.findById(process.id).orElseThrow().status)
+            assertTrue(incidents.findByProcessInstanceId(process.id).single().message.contains("INVALID_CONFIGURATION"))
+        }
+        // Also protect a direct/internal caller, without classifying database outages as bad configuration.
+        for (name in listOf("bad\u0000name", "bad\ud800name", "bad\udfffname")) {
+            val error = assertFailsWith<ExtensionRuntimeException> { TransactionTemplate(transactions).execute { store.variableSnapshot(0, setOf(name)) } }
+            assertEquals("INVALID_CONFIGURATION", error.code)
+        }
+    }
+    @Test fun `valid Unicode source variable names bind exactly through PostgreSQL`() {
+        val name = "客户_é_😀'"
+        val source = xml().replace("\"targetName\":\"amount\",\"source\":\"static\",\"value\":0.1000000000000000001", "\"targetName\":\"amount\",\"source\":\"variable\",\"value\":${mapper.writeValueAsString(name)}")
+        val definition = service.deployProcess(source)
+        val process = service.startProcessInstance(definition.id, mapOf(name to BigDecimal("42.125")))
+        val id = jdbc.queryForObject("SELECT id FROM extension_invocation WHERE process_instance_id=?", UUID::class.java, process.id)!!
+        val invocation = store.get(id)!!
+        assertEquals("PENDING", invocation.state)
+        assertEquals(0, BigDecimal("42.125").compareTo(invocation.snapshot.path("inputs").path("amount").decimalValue()))
+        val selected = TransactionTemplate(transactions).execute { store.variableSnapshot(process.id, setOf(name)) }!!
+        assertEquals(setOf(name), selected.keys)
+        assertEquals(0, BigDecimal("42.125").compareTo(selected.getValue(name).decimalValue()))
+        service.stopProcessInstance(process.id)
+    }
 }

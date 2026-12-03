@@ -82,4 +82,14 @@ class ExtensionRuntimeContractTest {
         assertEquals(packages.fingerprint(original), packages.fingerprint(original.copy()))
         assertNotEquals(packages.fingerprint(original), packages.fingerprint(original.copy(name = "Changed")))
     }
+    @Test fun `source variable references reject invalid Unicode but preserve exact valid names`() {
+        for (name in listOf("bad\u0000name", "bad\ud800name", "bad\udfffname")) {
+            failure("INVALID_CONFIGURATION") { contract.validateVariableReference(mapper.nodeFactory.textNode(name)) }
+        }
+        for (name in listOf("客户_é_😀'", " source variable ", "quoted'name", "x".repeat(255))) {
+            contract.validateVariableReference(mapper.nodeFactory.textNode(name))
+        }
+        failure("INVALID_CONFIGURATION") { contract.validateVariableReference(mapper.nodeFactory.textNode("x".repeat(256))) }
+        failure("INVALID_CONFIGURATION") { contract.validateVariableReference(mapper.nodeFactory.textNode(" ")) }
+    }
 }

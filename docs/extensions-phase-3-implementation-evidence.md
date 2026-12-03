@@ -58,3 +58,13 @@ Regression evidence includes positive/negative/fractional/scaled-zero boundaries
 - `git diff --check` passed. Production/test source was frozen after this run; only this evidence entry was added afterward.
 
 Next role: independent QA must review the final fix and issue a fresh verdict. No commit, push or pull-request update was performed by the implementation agent.
+
+## PR #100 follow-up — BUG-3 source-variable Unicode
+
+Independent review of `22d882dbf` confirmed that a variable-source name containing Unicode NUL or an unpaired surrogate could pass structural validation, then fail as a PostgreSQL text parameter in the new filtered binding query. This bypassed the controlled runtime failure path (BUG-3, AC-3).
+
+The source-reference validator now applies the existing JSON/Unicode compatibility checks before a binding becomes a query parameter. The store also validates explicit source-name sets before flushing or executing JDBC. No database exceptions are broadly reclassified. Exact valid Unicode names, including Chinese text, accented characters, emoji and apostrophes, remain supported without normalization.
+
+New PostgreSQL regressions prove deployment returns 422 `INVALID_CONFIGURATION`; a definition persisted by the previous binary records a safe failed invocation and WORKER incident; invalid names are rejected even for direct store calls; and valid Unicode names bind their exact numeric value. Unit coverage includes NUL, lone high/low surrogates and valid names at the existing length boundary.
+
+Command `./gradlew.bat :test --tests com.easy.bpm.extensions.ExtensionRuntimeContractTest --tests com.easy.bpm.integration.ExtensionInvocationIntegrationTest --console=plain` completed **BUILD SUCCESSFUL in 1m5s: 17 tests, zero failures/errors/skips**. `git diff --check` passed. No SDK, worker protocol, frontend or migration change was needed. The complete affected baseline is handed to independent QA to avoid repeating the same full run twice; its fresh verdict remains required. No commit, push or PR mutation was performed by the implementation agent.
