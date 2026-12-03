@@ -18,7 +18,7 @@ The package includes recursive JSON types, current response DTOs, explicit pagin
 | AC-4 | Heterogeneous HTTP status matrix, malformed-success/protocol tests, strict JSON and finite-response numbers. |
 | AC-5 | No retries; provider/fetch/body deadline tests, pre/post-dispatch cancellation, late-provider no-dispatch test and reconciliation guide. |
 | AC-6 | URL/path validation, actual HTTP redirect refusal, injectable fetch and browser-safe DOM declarations, environment/CORS guide. |
-| AC-7 | Node tests, package/declaration build, examples, installed tarball consumer, real-backend fixture and independent QA report. Final QA gate pending. |
+| AC-7 | Node tests, package/declaration build, examples, installed tarball consumer, real-backend fixture and independent APPROVED_FOR_HUMAN_REVIEW verdict. |
 
 ## Checks completed during implementation
 
@@ -35,4 +35,10 @@ Actual-backend integration passed: `EASYBPM_SDK_INTEGRATION=true ./gradlew.bat :
 
 Pre-existing server limitation observed while preparing the fixture: the initial ProcessUserTaskHandler creates an available task without applying node-config assignee; the later TaskService path differs. The reference journey explicitly claims the available task before checking other-principal denial. This story does not correct or certify initial BPMN assignment configuration. Server assignment behavior deserves a separate follow-up.
 
-BUG-SDK-3 from independent review (empty query/fragment URL delimiters) was also corrected; constructor regressions reject trailing `?` and `#`. No registry publication, deployment or merge performed. Independent final verdict remains pending.
+BUG-SDK-3 from independent review (empty query/fragment URL delimiters) was also corrected; constructor regressions reject trailing `?` and `#`.
+
+## Independent final review
+
+[Independent QA](extensions-client-sdk-qa.md) approved exact source `8df148c25032f0f0ea5c92d89969be82b455f31a`: **APPROVED_FOR_HUMAN_REVIEW**, with all three SDK defects resolved. Fresh complete affected Java checks with SDK integration enabled passed in 4m46s: backend 590 tests (zero failures/errors, five pre-existing skips), worker 18, JVM SDK 15 and external example 1. The actual SDK integration executed, rather than being skipped. QA also independently passed the 22 Node tests, examples, installed tarball consumer and actual Chrome native-fetch ESM journey. GitHub SDK CI passed on the same source; Qodana annotations were outside this issue's diff.
+
+This approval covers #97 only; PR #100 retains its separate review gate. No registry publication, deployment or merge performed.
