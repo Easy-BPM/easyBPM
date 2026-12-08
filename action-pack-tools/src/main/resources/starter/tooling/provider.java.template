@@ -1,0 +1,16 @@
+package com.example.actionpack;
+
+import com.easy.bpm.extensions.sdk.*;
+import java.util.List;
+import java.util.Map;
+
+/** Generated during the build from gradle.properties; edit the template for additional Actions/fields. */
+public final class GeneratedProvider implements ExtensionPackageProvider {
+    public List<ExtensionPackage> packages() {
+        ActionDescriptor action = new ActionDescriptor("execute", "Execute", null, "jvm", List.of(),
+            List.of(new FieldDescriptor("payload", "Payload", "json", false)),
+            List.of(new FieldDescriptor("result", "Result", "json", true)));
+        ExtensionDescriptor descriptor = new ExtensionDescriptor(2, "@@ID@@", "@@VERSION@@", "@@ID@@", null, List.of(action));
+        return List.of(new ExtensionPackage(1, descriptor, Map.of("execute", new Action())));
+    }
+}

@@ -14,6 +14,7 @@ import com.easy.bpm.service.process.ProcessService
 import com.fasterxml.jackson.databind.ObjectMapper
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Test
 import org.springframework.amqp.rabbit.core.RabbitTemplate
 import org.springframework.beans.factory.annotation.Autowired
@@ -33,6 +34,13 @@ import java.math.BigDecimal
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.jar.JarOutputStream
+import java.util.jar.JarEntry
+import javax.tools.ToolProvider
+import com.easy.bpm.extensions.sdk.ExtensionPackageProvider
 
 /** Real migrated PostgreSQL + RabbitMQ + installed ServiceLoader example + actual worker/backend lifecycle. */
 @AutoConfigureMockMvc
@@ -45,11 +53,63 @@ import java.util.concurrent.TimeUnit
 ])
 class JvmExtensionRuntimeIntegrationTest {
     companion object {
+        private val directoryPack = directoryPack()
+        private fun directoryPack(): Path {
+            val root = Files.createTempDirectory("easybpm-worker-directory-pack-")
+            val compilation = Files.createTempDirectory("easybpm-worker-pack-java-")
+            try {
+                val helper = compilation.resolve("Dependency.java")
+                Files.writeString(helper, "package external.directory; public class Dependency { public static Object echo(Object value) { return value; } }")
+                val provider = compilation.resolve("DirectoryProvider.java")
+                Files.writeString(provider, """
+                    package external.directory;
+                    import java.util.*;
+                    import com.easy.bpm.extensions.sdk.*;
+                    public class DirectoryProvider implements ExtensionPackageProvider {
+                        public List<ExtensionPackage> packages() {
+                            var fields = List.of(new FieldDescriptor("value", "Value", "json", true));
+                            var outputs = List.of(new FieldDescriptor("result", "Result", "json", true), new FieldDescriptor("external-key", "Invocation", "string", true));
+                            var action = new ActionDescriptor("echo", "Directory echo", null, "jvm", List.of(), fields, outputs);
+                            var descriptor = new ExtensionDescriptor(2, "org.example.directory", "1.0.0", "Directory fixture", null, List.of(action));
+                            return List.of(new ExtensionPackage(1, descriptor, Map.of("echo", (context, config, input) -> Map.of("result", Dependency.echo(input.get("value")), "external-key", context.getInvocationId()))));
+                        }
+                    }
+                """.trimIndent())
+                val sdk = Path.of(ExtensionPackageProvider::class.java.protectionDomain.codeSource.location.toURI())
+                val kotlin = Path.of(Unit::class.java.protectionDomain.codeSource.location.toURI())
+                val diagnostics = java.io.ByteArrayOutputStream()
+                check(ToolProvider.getSystemJavaCompiler().run(null, diagnostics, diagnostics,
+                    "-classpath", "$sdk${java.io.File.pathSeparator}$kotlin", "-d", compilation.toString(), helper.toString(), provider.toString()) == 0) {
+                    "Directory fixture must compile: $diagnostics"
+                }
+                val pack = root.resolve("org.example.directory/1.0.0")
+                Files.createDirectories(pack.resolve("lib"))
+                fun jar(name: String, entries: Map<String, ByteArray>) {
+                    JarOutputStream(Files.newOutputStream(pack.resolve("lib/$name"))).use { output ->
+                        entries.forEach { (path, bytes) -> output.putNextEntry(JarEntry(path)); output.write(bytes); output.closeEntry() }
+                    }
+                }
+                jar("provider.jar", mapOf("external/directory/DirectoryProvider.class" to Files.readAllBytes(compilation.resolve("external/directory/DirectoryProvider.class")),
+                    "META-INF/services/${ExtensionPackageProvider::class.java.name}" to "external.directory.DirectoryProvider\n".toByteArray()))
+                jar("dependency.jar", mapOf("external/directory/Dependency.class" to Files.readAllBytes(compilation.resolve("external/directory/Dependency.class"))))
+                val manifest = buildString {
+                    append("formatVersion=1\nid=org.example.directory\nversion=1.0.0\nruntimeApiVersion=1\njarCount=2\n")
+                    listOf("provider.jar", "dependency.jar").forEachIndexed { index, name ->
+                        val hash = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(pack.resolve("lib/$name"))).joinToString("") { "%02x".format(it) }
+                        append("jar.${index + 1}.path=lib/$name\njar.${index + 1}.sha256=$hash\n")
+                    }
+                }
+                Files.writeString(pack.resolve("action-pack.properties"), manifest)
+                return root
+            } finally { compilation.toFile().deleteRecursively() }
+        }
+        @JvmStatic @AfterAll fun cleanupDirectoryPack() { directoryPack.toFile().deleteRecursively() }
         private val postgres = PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine"))
             .withDatabaseName("jvm_extension_test").withUsername("test").withPassword("test").apply { start() }
         private val rabbit = RabbitMQContainer(DockerImageName.parse("rabbitmq:3.13-alpine"))
             .withAdminPassword("test").apply { start() }
         @JvmStatic @DynamicPropertySource fun dependencies(registry: DynamicPropertyRegistry) {
+            registry.add("easybpm.extensions.directory") { directoryPack.toString() }
             registry.add("spring.datasource.url", postgres::getJdbcUrl)
             registry.add("spring.datasource.username", postgres::getUsername)
             registry.add("spring.datasource.password", postgres::getPassword)
@@ -107,6 +167,21 @@ class JvmExtensionRuntimeIntegrationTest {
         fail<Unit>(message)
     }
     private fun values(process: Long) = processes.getProcessVariables(process).associate { it.name to it.value }
+
+    @Test fun `directory installed pack dependency executes through real process ledger broker and worker`() {
+        val payload = mapOf("nested" to listOf(0, false, null, "text"))
+        val config = mapOf("extensionId" to "org.example.directory", "extensionVersion" to "1.0.0", "actionId" to "echo",
+            "configuration" to emptyMap<String, Any>(),
+            "inputs" to listOf(mapOf("targetName" to "value", "source" to "static", "value" to payload)),
+            "outputs" to listOf(mapOf("sourceName" to "result", "targetVariable" to "directory-result"), mapOf("sourceName" to "external-key", "targetVariable" to "directory-key")))
+        val id = start(config)
+        await("Directory-loaded Action should finish") { instances.findById(id).orElseThrow().status == ProcessStatus.COMPLETED }
+        assertEquals(mapper.valueToTree<com.fasterxml.jackson.databind.JsonNode>(payload), values(id).getValue("directory-result"))
+        val completed = invocation(id)
+        assertEquals(completed.id.toString(), values(id).getValue("directory-key").asText())
+        assertTrue(completed.applied)
+        assertEquals("org.example.directory", completed.extensionId)
+    }
 
     @Test fun `installed independent example executes through real process API broker worker and typed atomic outputs`() {
         val config = mapOf("extensionId" to "org.example.customer", "extensionVersion" to "1.0.0", "actionId" to "transform",

@@ -6,6 +6,10 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Component
 import java.security.MessageDigest
+import java.nio.file.Path
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import jakarta.annotation.PreDestroy
 
 class ExtensionRuntimeException(val code: String) : RuntimeException("Extension action failed: $code")
 
@@ -17,8 +21,22 @@ class ExtensionRuntimeProperties(
 ) { init { require(concurrency in 1..32 && admissionWaitSeconds in 1..600) { "Invalid extension runtime capacity configuration" } } }
 
 @Component
-class InstalledExtensionPackages(private val mapper: ObjectMapper) {
-    private val installed = ExtensionPackages.discover().also { packages -> packages.filter { it.descriptor.schemaVersion == 2 }.forEach { ExtensionJsonSupport.validate(mapper.valueToTree(it.descriptor), 1_048_576, mapper) } }
+class InstalledExtensionPackages(private val mapper: ObjectMapper,
+    @Value("\${easybpm.extensions.directory:}") directory: String = "") {
+    private val actionPacks = try {
+        val root = Path.of(directory.ifEmpty { "./extensions" })
+        if (directory.isNotEmpty() && !Files.exists(root, NOFOLLOW_LINKS)) throw ActionPackException("PACK_DIRECTORY_INVALID")
+        ActionPacks.open(root)
+    } catch (error: ActionPackException) { throw error }
+        catch (_: Exception) { throw ActionPackException("PACK_DIRECTORY_INVALID") }
+    private val installed = try {
+        ExtensionPackages.validate(ExtensionPackages.discover() + actionPacks.packages()).also { packages ->
+            packages.filter { it.descriptor.schemaVersion == 2 }.forEach {
+                ExtensionJsonSupport.validate(mapper.valueToTree(it.descriptor), 1_048_576, mapper)
+            }
+        }
+    } catch (error: Throwable) { actionPacks.close(); throw error }
+    @PreDestroy fun close() = actionPacks.close()
     fun packages(): List<ExtensionPackage> = installed
     fun find(id: String, version: String): ExtensionPackage? = installed.firstOrNull { it.descriptor.id == id && it.descriptor.version == version }
     fun fingerprint(descriptor: ExtensionDescriptor): String {

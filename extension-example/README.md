@@ -21,6 +21,17 @@ The Action copies an object customer and adds `display-label` using the optional
 
 ## Operator installation
 
+The simpler recommended installation is now a versioned [Action Pack](../docs/action-packs.md). Package this existing example without editing its code:
+
+```powershell
+./gradlew.bat :extension-example:build :action-pack-tools:installDist
+./action-pack-tools/build/install/action-pack-tools/bin/action-pack-tools.bat pack extension-example/build/libs --id org.example.customer --version 1.0.0 --output build/example-action-packs
+```
+
+Review the ZIP, then extract its `org.example.customer/1.0.0` directory into a clean extensions root used by backend and worker. Use the guide's read-only Compose overlay or `EASYBPM_EXTENSIONS_DIRECTORY` and standard `java -jar`. Restart all affected replicas. For a new integration, the tooling `init` command creates a standalone starter with automatic registration and packing.
+
+### Legacy explicit-classpath installation
+
 Review/trust the code, build it, record the JAR SHA-256 and install the same immutable version on **every backend and worker replica**. Put the approved JAR and its extra dependencies (if any) in a controlled directory such as `approved-extensions`. SDK types must come from the application's matching SDK; do not package a second/shaded copy. This example needs no extra library beyond the Kotlin standard library already shipped by EasyBPM.
 
 Spring Boot's ordinary `java -jar` launcher does **not** automatically scan an arbitrary extension directory. Launch the executable Boot JAR with the included PropertiesLauncher and explicit loader path. From the repository root, after building the application's executable JARs, a local command pattern is:

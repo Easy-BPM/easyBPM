@@ -46,6 +46,9 @@ out/
 ### Kotlin ###
 .kotlin
 
+# Operator-installed executable Action Packs are deployment artifacts.
+/extensions/
+
 ### Frontend - easybpmn-modeler ###
 easy-bpm-modeler/node_modules/
 easy-bpm-modeler/dist/
