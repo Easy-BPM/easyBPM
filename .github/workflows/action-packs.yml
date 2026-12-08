@@ -1,0 +1,43 @@
+name: Action Packs
+on:
+  pull_request:
+    paths:
+      - 'extension-sdk/**'
+      - 'action-pack-tools/**'
+      - 'extension-example/**'
+      - 'src/main/**'
+      - 'worker/**'
+      - 'Dockerfile*'
+      - 'docker-compose*.yml'
+      - 'scripts/test-action-pack-install.ps1'
+      - '*gradle*'
+      - '.github/workflows/action-packs.yml'
+  workflow_dispatch:
+jobs:
+  packs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches
+          key: action-packs-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: action-packs-${{ runner.os }}-
+      - name: Build and test affected modules
+        run: sh ./gradlew :test :worker:test :extension-sdk:build :extension-example:build :action-pack-tools:build :bootJar :worker:bootJar --no-daemon --console=plain
+      - name: Generate and build independent starter
+        run: |
+          action-pack-tools/build/install/action-pack-tools/bin/action-pack-tools init "$RUNNER_TEMP/customer-action" --id org.acme.customer --version 1.0.0
+          cd "$RUNNER_TEMP/customer-action"
+          sh ./gradlew test actionPack --no-daemon
+          mkdir -p "$RUNNER_TEMP/approved-packs"
+          unzip build/action-packs/org.acme.customer-1.0.0.zip -d "$RUNNER_TEMP/approved-packs"
+      - name: Validate Compose mount contract
+        run: docker compose -f docker-compose.yml -f docker-compose.action-packs.yml config --quiet
+      - name: Verify actual backend and worker executable JARs
+        shell: pwsh
+        run: ./scripts/test-action-pack-install.ps1 -PackRoot "$env:RUNNER_TEMP/approved-packs" -ExtensionId org.acme.customer -ExtensionVersion 1.0.0

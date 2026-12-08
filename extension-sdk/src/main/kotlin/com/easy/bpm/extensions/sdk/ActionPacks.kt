@@ -1,0 +1,295 @@
+package com.easy.bpm.extensions.sdk
+
+import java.io.Closeable
+import java.net.URL
+import java.net.URLClassLoader
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+import java.nio.charset.StandardCharsets
+import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
+import java.util.Enumeration
+import java.util.Locale
+import java.util.Properties
+import java.util.jar.JarFile
+
+/** Fixed diagnostics only: manifests, paths and provider exceptions never become error details. */
+class ActionPackException(reason: String) : IllegalArgumentException("Action Pack rejected: ${safeActionPackReason(reason)}") {
+    val code = safeActionPackReason(reason)
+}
+
+private fun safeActionPackReason(reason: String): String =
+    reason.takeIf { it in setOf("PACK_DIRECTORY_INVALID", "PACK_LAYOUT_INVALID", "PACK_MANIFEST_INVALID",
+        "PACK_API_UNSUPPORTED", "PACK_LIMIT", "PACK_CHECKSUM_MISMATCH", "PACK_JAR_INVALID",
+        "PACK_PROTECTED_CLASSES", "PACK_PROVIDER_INVALID", "PACK_IDENTITY_MISMATCH") } ?: "PACK_MANIFEST_INVALID"
+
+data class ActionPackInfo(val id: String, val version: String, val runtimeApiVersion: Int, val jarCount: Int)
+
+/**
+ * A startup-only installation. Owns verified private JAR snapshots and per-pack classloaders until close.
+ * Installed providers are trusted JVM code, not sandboxed. Parent platform classes retain precedence.
+ */
+class ActionPacks private constructor(
+    private val installed: List<ExtensionPackage>,
+    private val loaders: List<URLClassLoader>,
+    private val staging: Path?
+) : Closeable {
+    fun packages(): List<ExtensionPackage> = installed
+    override fun close() {
+        loaders.forEach { try { it.close() } catch (_: Exception) { } }
+        staging?.let { removeOwnedTree(it) }
+    }
+
+    companion object {
+        const val MANIFEST = "action-pack.properties"
+        private const val SERVICE = "META-INF/services/com.easy.bpm.extensions.sdk.ExtensionPackageProvider"
+        private const val MAX_MANIFEST = 65_536L
+        private const val MAX_JAR = 67_108_864L
+        private const val MAX_TOTAL = 268_435_456L
+        private val protected = listOf("java/", "javax/", "jakarta/", "kotlin/", "kotlinx/", "com/easy/bpm/",
+            "org/springframework/", "org/hibernate/", "org/slf4j/", "ch/qos/logback/", "org/apache/logging/",
+            "com/fasterxml/", "io/micrometer/")
+        private val jarName = Regex("lib/[A-Za-z0-9][A-Za-z0-9._-]{0,199}\\.jar")
+        private val sha = Regex("[0-9a-f]{64}")
+
+        /** Missing root means no directory-installed packs; an existing malformed root fails startup. */
+        @JvmStatic @JvmOverloads
+        fun open(root: Path, parent: ClassLoader = Thread.currentThread().contextClassLoader
+            ?: ExtensionPackageProvider::class.java.classLoader): ActionPacks {
+            var staging: Path? = null
+            val loaders = ArrayList<URLClassLoader>()
+            try {
+                if (Files.notExists(root, NOFOLLOW_LINKS)) return ActionPacks(emptyList(), emptyList(), null)
+                directory(root, "PACK_DIRECTORY_INVALID")
+                val plans = scan(root)
+                if (plans.isEmpty()) return ActionPacks(emptyList(), emptyList(), null)
+                val snapshotRoot = privateDirectory()
+                staging = snapshotRoot
+                var total = 0L
+                val expanded = ByteBudget()
+                // Every pack is copied, checked and statically inspected before any provider can initialize.
+                val snapshots = plans.mapIndexed { packIndex, plan ->
+                    val directory = Files.createDirectory(snapshotRoot.resolve(packIndex.toString()))
+                    val entries = HashSet<String>()
+                    val jars = plan.jars.mapIndexed { index, jar ->
+                        val target = directory.resolve("$index.jar")
+                        val copied = snapshot(jar, target)
+                        total += copied
+                        if (total > MAX_TOTAL) fail("PACK_LIMIT")
+                        inspectJar(target, entries, expanded)
+                        target
+                    }
+                    if (SERVICE !in entries) fail("PACK_PROVIDER_INVALID")
+                    Snapshot(plan.id, plan.version, jars)
+                }
+                val packages = ArrayList<ExtensionPackage>()
+                for (snapshot in snapshots) {
+                    val loader = PackClassLoader(snapshot.jars.map { it.toUri().toURL() }.toTypedArray(), parent)
+                    loaders.add(loader)
+                    val supplied = try { ExtensionPackages.discover(loader) }
+                    catch (_: ExtensionPackageException) { fail("PACK_PROVIDER_INVALID") }
+                    if (supplied.size != 1 || supplied.single().descriptor.schemaVersion != 2 ||
+                        supplied.single().descriptor.id != snapshot.id || supplied.single().descriptor.version != snapshot.version) {
+                        fail("PACK_IDENTITY_MISMATCH")
+                    }
+                    packages.add(supplied.single())
+                }
+                return ActionPacks(ExtensionPackages.validate(packages), loaders, staging)
+            } catch (error: Throwable) {
+                loaders.forEach { try { it.close() } catch (_: Exception) { } }
+                staging?.let { removeOwnedTree(it) }
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                if (error is ActionPackException) throw error
+                throw ActionPackException("PACK_MANIFEST_INVALID")
+            }
+        }
+
+        /** Static integrity/compatibility preflight only. Never constructs or calls a provider. */
+        @JvmStatic fun verifyPack(packDirectory: Path): ActionPackInfo {
+            var staging: Path? = null
+            try {
+                directory(packDirectory)
+                directory(packDirectory.parent ?: fail("PACK_LAYOUT_INVALID"))
+                val id = packDirectory.parent?.fileName?.toString() ?: fail("PACK_LAYOUT_INVALID")
+                val version = packDirectory.fileName?.toString() ?: fail("PACK_LAYOUT_INVALID")
+                if (!ExtensionValidator.isExtensionId(id) || ExtensionValidator.versionParts(version) == null) fail("PACK_LAYOUT_INVALID")
+                val plan = manifest(packDirectory, id, version)
+                val snapshotRoot = privateDirectory()
+                staging = snapshotRoot
+                val entries = HashSet<String>()
+                var total = 0L
+                val expanded = ByteBudget()
+                plan.jars.forEachIndexed { index, jar ->
+                    val target = snapshotRoot.resolve("$index.jar")
+                    total += snapshot(jar, target)
+                    if (total > MAX_TOTAL) fail("PACK_LIMIT")
+                    inspectJar(target, entries, expanded)
+                }
+                if (SERVICE !in entries) fail("PACK_PROVIDER_INVALID")
+                return ActionPackInfo(id, version, 1, plan.jars.size)
+            } catch (error: Throwable) {
+                if (error is VirtualMachineError || error is ThreadDeath) throw error
+                if (error is ActionPackException) throw error
+                throw ActionPackException("PACK_MANIFEST_INVALID")
+            } finally { staging?.let { removeOwnedTree(it) } }
+        }
+
+        private data class JarPlan(val source: Path, val checksum: String)
+        private data class Plan(val id: String, val version: String, val jars: List<JarPlan>)
+        private data class Snapshot(val id: String, val version: String, val jars: List<Path>)
+        private class ByteBudget(var expanded: Long = 0)
+        private fun fail(code: String): Nothing = throw ActionPackException(code)
+        private fun directory(path: Path, code: String = "PACK_LAYOUT_INVALID") {
+            val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!attributes.isDirectory || attributes.isSymbolicLink || attributes.isOther || !Files.isReadable(path)) fail(code)
+        }
+        private fun regular(path: Path) {
+            val attributes = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+            if (!attributes.isRegularFile || attributes.isSymbolicLink || attributes.isOther || !Files.isReadable(path)) fail("PACK_LAYOUT_INVALID")
+        }
+        private fun children(path: Path, maximum: Int): List<Path> = Files.newDirectoryStream(path).use { stream ->
+            val result = ArrayList<Path>()
+            for (entry in stream) {
+                if (result.size == maximum) fail("PACK_LIMIT")
+                result.add(entry)
+            }
+            result.sortedBy { it.fileName.toString() }
+        }
+        private fun scan(root: Path): List<Plan> {
+            val plans = ArrayList<Plan>()
+            for (extension in children(root, 100)) {
+                directory(extension)
+                val id = extension.fileName.toString()
+                if (!ExtensionValidator.isExtensionId(id)) fail("PACK_LAYOUT_INVALID")
+                for (versionDirectory in children(extension, 100)) {
+                    if (plans.size == 100) fail("PACK_LIMIT")
+                    directory(versionDirectory)
+                    val version = versionDirectory.fileName.toString()
+                    if (ExtensionValidator.versionParts(version) == null) fail("PACK_LAYOUT_INVALID")
+                    plans.add(manifest(versionDirectory, id, version))
+                }
+            }
+            return plans
+        }
+        private fun manifest(directory: Path, id: String, version: String): Plan {
+            if (children(directory, 3).map { it.fileName.toString() }.toSet() != setOf(MANIFEST, "lib")) fail("PACK_LAYOUT_INVALID")
+            val manifest = directory.resolve(MANIFEST)
+            regular(manifest)
+            if (Files.size(manifest) > MAX_MANIFEST) fail("PACK_LIMIT")
+            val properties = object : Properties() {
+                override fun put(key: Any, value: Any): Any? {
+                    if (containsKey(key)) fail("PACK_MANIFEST_INVALID")
+                    return super.put(key, value)
+                }
+            }
+            Files.newInputStream(manifest, StandardOpenOption.READ, NOFOLLOW_LINKS).use { input ->
+                val bytes = input.readNBytes(MAX_MANIFEST.toInt() + 1)
+                if (bytes.size > MAX_MANIFEST) fail("PACK_LIMIT")
+                val decoder = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
+                properties.load(decoder.decode(ByteBuffer.wrap(bytes)).toString().reader())
+            }
+            if (properties.getProperty("formatVersion") != "1") fail("PACK_MANIFEST_INVALID")
+            if (properties.getProperty("runtimeApiVersion") != "1") fail("PACK_API_UNSUPPORTED")
+            if (properties.getProperty("id") != id || properties.getProperty("version") != version) fail("PACK_IDENTITY_MISMATCH")
+            val count = properties.getProperty("jarCount")?.toIntOrNull() ?: fail("PACK_MANIFEST_INVALID")
+            if (count !in 1..32) fail("PACK_LIMIT")
+            val expectedKeys = mutableSetOf("formatVersion", "runtimeApiVersion", "id", "version", "jarCount")
+            val filenames = HashSet<String>()
+            val portableNames = HashSet<String>()
+            val jars = (1..count).map { index ->
+                expectedKeys.add("jar.$index.path"); expectedKeys.add("jar.$index.sha256")
+                val name = properties.getProperty("jar.$index.path") ?: fail("PACK_MANIFEST_INVALID")
+                val checksum = properties.getProperty("jar.$index.sha256") ?: fail("PACK_MANIFEST_INVALID")
+                if (!jarName.matches(name) || !sha.matches(checksum) || !filenames.add(name) || !portableNames.add(name.lowercase(Locale.ROOT))) fail("PACK_MANIFEST_INVALID")
+                val path = directory.resolve(name)
+                JarPlan(path, checksum)
+            }
+            if (properties.stringPropertyNames() != expectedKeys) fail("PACK_MANIFEST_INVALID")
+            val lib = directory.resolve("lib")
+            directory(lib)
+            if (children(lib, 32).map { "lib/${it.fileName}" }.toSet() != filenames) fail("PACK_LAYOUT_INVALID")
+            jars.forEach { regular(it.source) }
+            return Plan(id, version, jars)
+        }
+        private fun privateDirectory(): Path {
+            val attributes = if (Files.getFileStore(Path.of(System.getProperty("java.io.tmpdir"))).supportsFileAttributeView("posix"))
+                arrayOf(PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------"))) else emptyArray()
+            return Files.createTempDirectory("easybpm-action-packs-", *attributes)
+        }
+        private fun snapshot(jar: JarPlan, target: Path): Long {
+            if (Files.size(jar.source) > MAX_JAR) fail("PACK_LIMIT")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var size = 0L
+            Files.newInputStream(jar.source, StandardOpenOption.READ, NOFOLLOW_LINKS).use { input ->
+                Files.newOutputStream(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                    val buffer = ByteArray(16_384)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count == -1) break
+                        size += count
+                        if (size > MAX_JAR) fail("PACK_LIMIT")
+                        digest.update(buffer, 0, count); output.write(buffer, 0, count)
+                    }
+                }
+            }
+            if (digest.digest().joinToString("") { "%02x".format(it) } != jar.checksum) fail("PACK_CHECKSUM_MISMATCH")
+            return size
+        }
+        private fun inspectJar(path: Path, packEntries: MutableSet<String>, expanded: ByteBudget) {
+            try {
+                JarFile(path.toFile(), false).use { jar ->
+                    var count = 0
+                    val ownEntries = HashSet<String>()
+                    val ownClasses = HashSet<String>()
+                    val entries = jar.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (++count > 20_000) fail("PACK_LIMIT")
+                        val name = entry.name
+                        if (name.startsWith('/') || name.contains('\\') || name.contains('\u0000') || name.split('/').any { it == ".." || it == "." }) fail("PACK_JAR_INVALID")
+                        if (entry.isDirectory) {
+                            if (entry.size > 0 || jar.getInputStream(entry).use { it.read() } != -1) fail("PACK_JAR_INVALID")
+                            continue
+                        }
+                        if (!ownEntries.add(name)) fail("PACK_JAR_INVALID")
+                        if (name == SERVICE) packEntries.add(SERVICE)
+                        val binaryName = name.replace(Regex("^META-INF/versions/[0-9]+/"), "")
+                        if (binaryName.endsWith(".class") && binaryName != "module-info.class") ownClasses.add(binaryName)
+                        if (binaryName.endsWith(".class") && protected.any { binaryName.startsWith(it) }) fail("PACK_PROTECTED_CLASSES")
+                        if (name.equals("META-INF/INDEX.LIST", true)) fail("PACK_JAR_INVALID")
+                        val limit = if (name.equals("META-INF/MANIFEST.MF", true) || name == SERVICE) MAX_MANIFEST else MAX_JAR
+                        if (entry.size > limit) fail("PACK_LIMIT")
+                        jar.getInputStream(entry).use { input ->
+                            val buffer = ByteArray(16_384)
+                            var bytes = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read == -1) break
+                                bytes += read; expanded.expanded += read
+                                if (bytes > limit || expanded.expanded > MAX_TOTAL) fail("PACK_LIMIT")
+                            }
+                        }
+                    }
+                    if (ownClasses.any { !packEntries.add("class:$it") }) fail("PACK_JAR_INVALID")
+                    if (!jar.manifest?.mainAttributes?.getValue("Class-Path").isNullOrBlank()) fail("PACK_JAR_INVALID")
+                }
+            } catch (error: Exception) {
+                if (error is ActionPackException) throw error
+                fail("PACK_JAR_INVALID")
+            }
+        }
+        private class PackClassLoader(urls: Array<URL>, parent: ClassLoader) : URLClassLoader(urls, parent) {
+            override fun getResources(name: String): Enumeration<URL> = if (name == SERVICE) findResources(name) else super.getResources(name)
+            override fun getResource(name: String): URL? = if (name == SERVICE) findResource(name) else super.getResource(name)
+        }
+        private fun removeOwnedTree(root: Path) {
+            try { Files.walk(root).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { try { Files.deleteIfExists(it) } catch (_: Exception) { } } } }
+            catch (_: Exception) { }
+        }
+    }
+}

@@ -55,6 +55,8 @@ For a public beta, put a TLS reverse proxy in front of the web apps and API, suc
 
 ## SaaS Path
 
+Self-managed JVM Action installations can use [Action Packs](../docs/action-packs.md) and the root `docker-compose.action-packs.yml` overlay for read-only backend/worker mounts. Use images built from this change or a later release; older images do not contain the directory loader. With the beta Compose file, set `EASYBPM_ACTION_PACKS_DIR` to an absolute approved-installation directory before applying the overlay. Explicitly enable the existing execution flag only when ready to run Actions.
+
 When moving to Kubernetes:
 
 1. Use managed PostgreSQL and managed RabbitMQ if possible.

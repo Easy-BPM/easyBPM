@@ -25,13 +25,15 @@ The backend owns process state. RabbitMQ carries hints containing only protocol 
 
 ## Build and install
 
+For the simpler supported setup, use [Action Packs](action-packs.md): generate a standalone starter, run `gradlew test actionPack`, extract the approved ZIP into the backend/worker extensions directory and restart. Standard `java -jar` discovers and verifies those packs automatically; custom classpath/PropertiesLauncher flags are only needed for the legacy loose-JAR installation below. The normal local directory is `./extensions`; official images use `/extensions` and the optional `docker-compose.action-packs.yml` overlay supplies read-only mounts.
+
 Build Java 21 artifacts with:
 
 ```text
 ./gradlew.bat test :extension-sdk:build :extension-example:build bootJar :worker:bootJar
 ```
 
-See [the independent example](../extension-example/README.md) for the standalone SPI, ServiceLoader resource and external-classpath launch commands. Backend/worker production dependencies do not include that example. Install approved provider JARs in a controlled external directory on every backend and worker replica, check artifact SHA-256 values, and restart. Spring Boot's ordinary `java -jar` does not automatically load arbitrary external plugin directories; use the documented PropertiesLauncher/loader path.
+See [the independent example](../extension-example/README.md) for the standalone SPI and legacy external-classpath launch commands. Backend/worker production dependencies do not include that example. Legacy loose JARs require PropertiesLauncher/loader paths; they are not automatically treated as checksummed packs. New Action Packs use the verified directory loader, with identical approved artifacts on every backend/worker replica.
 
 The reproducible Windows packaging smoke test is `extension-example/test-classpath-install.ps1 -JavaHome <Java21>`. It starts an isolated PostgreSQL container, launches both actual executable JARs with the external example JAR, verifies catalog discovery over loopback, and cleans up its own processes/container. It disables execution and authentication only in those local test processes. Never use those test security settings in deployment.
 
