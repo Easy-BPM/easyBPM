@@ -234,6 +234,31 @@ class ActionPacksTest {
         assertNull(System.getProperty(canary))
     }
 
+    @Test fun `standard detached EC signatures retain normal Action loading`() {
+        standardSignedPack("EC", "SHA256withECDSA", listOf("-groupname", "secp256r1"))
+    }
+
+    @Test fun `standard detached DSA signatures retain normal Action loading`() {
+        standardSignedPack("DSA", "SHA256withDSA", listOf("-keysize", "2048"))
+    }
+
+    @Test fun `untouched jarsigner internal signature content is outside the detached only pack profile`() {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        val keystore = signingKey("RSA", listOf("-keysize", "2048"))
+        jdkTool("jarsigner", "-keystore", keystore.toString(), "-storepass", "fixture-password", "-keypass", "fixture-password",
+            "-digestalg", "SHA-256", "-sigalg", "SHA256withRSA", "-internalsf", "-sigfile", "QA", provider.toString(), "fixture")
+        // The signer-produced JAR is untouched and cryptographically verifiable; only its format is unsupported.
+        jdkTool("jarsigner", "-verify", provider.toString())
+        writeManifest(directory)
+        for (mode in listOf("verify", "open")) {
+            val (stdout, stderr) = manifestProbe(directory, mode)
+            assertEquals("PACK_REJECTED_PACK_JAR_INVALID", stdout.trim())
+            assertTrue(stderr.isBlank(), "Embedded signature content must reject before JDK parsing or provider initialization")
+        }
+        assertNull(System.getProperty(canary))
+    }
+
     @Test fun `directory entries cannot hide compressed bytes and modular dependency descriptors are not classes`() {
         val directory = pack()
         val helper = directory.resolve("lib/helper.jar")
@@ -413,6 +438,25 @@ class ActionPacksTest {
             assertTrue(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), "Fixture signing tool must finish")
             assertEquals(0, process.exitValue(), "Fixture signing tool must succeed")
         } finally { if (process.isAlive) process.destroyForcibly() }
+    }
+    private fun signingKey(algorithm: String, parameters: List<String>): Path {
+        val keystore = workspace.resolve("fixture-signing-$algorithm.p12")
+        val arguments = listOf("-genkeypair", "-alias", "fixture", "-keyalg", algorithm,
+            "-keystore", keystore.toString(), "-storetype", "PKCS12", "-storepass", "fixture-password",
+            "-keypass", "fixture-password", "-dname", "CN=Action Pack Test", "-validity", "1", "-noprompt") + parameters
+        jdkTool("keytool", *arguments.toTypedArray())
+        return keystore
+    }
+    private fun standardSignedPack(algorithm: String, signatureAlgorithm: String, parameters: List<String>) {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        val keystore = signingKey(algorithm, parameters)
+        jdkTool("jarsigner", "-keystore", keystore.toString(), "-storepass", "fixture-password", "-keypass", "fixture-password",
+            "-digestalg", "SHA-256", "-sigalg", signatureAlgorithm, "-sigfile", "QA", provider.toString(), "fixture")
+        writeManifest(directory)
+        val (stdout, stderr) = manifestProbe(directory, "execute")
+        assertEquals("PACK_ACCEPTED\nPROVIDER_INITIALIZED", stdout.trim().replace("\r\n", "\n"))
+        assertTrue(stderr.isBlank(), "Standard detached signed Actions must execute normally")
     }
     private fun manifestProbe(directory: Path, mode: String): Pair<String, String> {
         val classpath = listOf(ActionPackManifestProbe::class.java, ExtensionPackageProvider::class.java, Unit::class.java)
