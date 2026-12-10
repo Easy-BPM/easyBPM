@@ -1,6 +1,6 @@
 # Independent QA — Action Pack setup
 
-Reviewed implementation: `76353821611533282ad9c1ecf83cf2e148a764fb`, branch `codex/action-pack-setup`, base `6a24eefa1caa40173e02e411c823f72a27fb03bb`. Source objective: simplify trusted JVM extension setup. Contract: [Action Pack specification](action-packs-spec.md), AC-1–AC-8. Review resumed on 2026-12-09 after the previous execution session was interrupted. QA changed no production or test source.
+Reviewed implementation: `76353821611533282ad9c1ecf83cf2e148a764fb`, with a fresh source/compiled-probe retest of the initial manifest fix at `25233d3eae7254a212b1348973b1b2a36e670cbf`; branch `codex/action-pack-setup`, base `6a24eefa1caa40173e02e411c823f72a27fb03bb`. Source objective: simplify trusted JVM extension setup. Contract: [Action Pack specification](action-packs-spec.md), AC-1–AC-8. Review resumed on 2026-12-09 after the previous execution session was interrupted. QA changed no production or test source.
 
 ## Blocking finding
 
@@ -16,7 +16,9 @@ Independent reproduction against the frozen SDK artifact:
 
 Actual result: static verification succeeds and emits `WARNING: Duplicate name in Manifest: SECRET_CANARY`, followed by additional JDK warning text. The compiled probe reproduced this on both 2026-12-08 and 2026-12-09. Probe artifacts are retained only under ignored `build/qa-action-pack-probes/ManifestProbe.java` and its generated fixtures.
 
-Expected: malformed/duplicate JAR manifest attributes fail with a bounded platform-owned code before a parser can emit arbitrary manifest text. Valid manifests must remain compatible, and no process-wide logging suppression should hide unrelated diagnostics. Add a regression that captures stdout/stderr/JDK logging and checks that the canary is absent, including case-insensitive duplicate attribute names and continued/sectioned manifest forms as appropriate. Preserve rejection of undeclared `Class-Path` dependencies.
+The initial fix at `25233d3e` resolves the original `META-INF/MANIFEST.MF` reproduction: independent retest returns `PACK_JAR_INVALID` without the canary. However, the same finding remains **unresolved for JAR signature metadata**. A genuine signed provider JAR first loads successfully as a positive control. After inserting duplicate `SECRET_CANARY` attributes into its `META-INF/QA.SF` signature file, preserving a valid main manifest and regenerating the pack checksum, static verification succeeds; loading invokes the JDK `SignatureFileVerifier`, which parses `.SF` bytes through `java.util.jar.Manifest`. It emits `WARNING: Duplicate name in Manifest: secret_canary` before the pack is rejected with `PACK_PROVIDER_INVALID`. This was independently reproduced against rebuilt SDK SHA-256 `29FC6BD0444B77B33FB3559B9FEC1D877D45D554207DD00BAD86DCB26C624E09`. The owned, ephemeral `keytool`/`jarsigner` fixture and `SignedManifestProbe.java` remain only under ignored build output.
+
+Expected: malformed/duplicate JAR manifest and signature-manifest attributes fail with a bounded platform-owned code before a parser can emit arbitrary metadata text. Extend bounded static validation to signature `.SF` metadata before JDK signature verification can parse it; preserve valid signed dependencies. Do not globally suppress logging. Add a regression that captures stdout/stderr/JDK logging and checks that the canary is absent, including case-insensitive duplicate attribute names and continued/sectioned forms as appropriate. Preserve rejection of undeclared `Class-Path` dependencies.
 
 ## Earlier findings retested on this implementation
 

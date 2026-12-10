@@ -247,7 +247,7 @@ class ActionPacks private constructor(
                     var count = 0
                     val ownEntries = HashSet<String>()
                     val ownClasses = HashSet<String>()
-                    var manifestBytes: ByteArray? = null
+                    val manifestNames = HashSet<String>()
                     val entries = jar.entries()
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
@@ -265,10 +265,13 @@ class ActionPacks private constructor(
                         if (binaryName.endsWith(".class") && protected.any { binaryName.startsWith(it) }) fail("PACK_PROTECTED_CLASSES")
                         if (name.equals("META-INF/INDEX.LIST", true)) fail("PACK_JAR_INVALID")
                         val isManifest = name.equals("META-INF/MANIFEST.MF", true)
-                        if (isManifest && manifestBytes != null) fail("PACK_JAR_INVALID")
-                        val limit = if (isManifest || name == SERVICE) MAX_MANIFEST else MAX_JAR
+                        // SignatureFileVerifier also feeds .SF bytes to the JDK manifest parser.
+                        val isSignatureManifest = name.startsWith("META-INF/", true) && name.endsWith(".SF", true)
+                        val isManifestMetadata = isManifest || isSignatureManifest
+                        if (isManifestMetadata && !manifestNames.add(name.uppercase(Locale.ROOT))) fail("PACK_JAR_INVALID")
+                        val limit = if (isManifestMetadata || name == SERVICE) MAX_MANIFEST else MAX_JAR
                         if (entry.size > limit) fail("PACK_LIMIT")
-                        val captured = if (isManifest) ByteArrayOutputStream() else null
+                        val captured = if (isManifestMetadata) ByteArrayOutputStream() else null
                         jar.getInputStream(entry).use { input ->
                             val buffer = ByteArray(16_384)
                             var bytes = 0L
@@ -280,10 +283,9 @@ class ActionPacks private constructor(
                                 captured?.write(buffer, 0, read)
                             }
                         }
-                        if (isManifest) manifestBytes = captured!!.toByteArray()
+                        captured?.let { validateJarManifest(it.toByteArray()) }
                     }
                     if (ownClasses.any { !packEntries.add("class:$it") }) fail("PACK_JAR_INVALID")
-                    manifestBytes?.let { validateJarManifest(it) }
                 }
             } catch (error: Exception) {
                 if (error is ActionPackException) throw error

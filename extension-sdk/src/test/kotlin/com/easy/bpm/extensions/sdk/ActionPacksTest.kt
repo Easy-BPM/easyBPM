@@ -184,6 +184,56 @@ class ActionPacksTest {
         assertFalse((denied + deniedErrors).contains("SECRET_CANARY"))
     }
 
+    @Test fun `BUG-PACK-3 signed jar control loads but duplicate signature manifest attributes reject before JVM verification`() {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        val keystore = workspace.resolve("fixture-signing.p12")
+        jdkTool("keytool", "-genkeypair", "-alias", "fixture", "-keyalg", "RSA", "-keysize", "2048",
+            "-keystore", keystore.toString(), "-storetype", "PKCS12", "-storepass", "fixture-password",
+            "-keypass", "fixture-password", "-dname", "CN=Action Pack Test", "-validity", "1", "-noprompt")
+        jdkTool("jarsigner", "-keystore", keystore.toString(), "-storepass", "fixture-password", "-keypass", "fixture-password",
+            "-digestalg", "SHA-256", "-sigalg", "SHA256withRSA", "-sigfile", "QA", provider.toString(), "fixture")
+        jdkTool("jarsigner", "-keystore", keystore.toString(), "-storepass", "fixture-password", "-keypass", "fixture-password",
+            "-digestalg", "SHA-256", "-sigalg", "SHA256withRSA", "-sigfile", "QA", directory.resolve("lib/helper.jar").toString(), "fixture")
+        writeManifest(directory)
+        val (accepted, acceptedErrors) = manifestProbe(directory, "execute")
+        assertEquals("PACK_ACCEPTED\nPROVIDER_INITIALIZED", accepted.trim().replace("\r\n", "\n"))
+        assertTrue(acceptedErrors.isBlank(), "A valid signed provider must still load normally")
+        val entries = rawJarEntries(provider)
+        val signatureName = entries.keys.single { it.equals("META-INF/QA.SF", true) }
+        val signature = entries.getValue(signatureName).toString(Charsets.UTF_8)
+        val sectionEnd = signature.indexOf("\r\n\r\n")
+        assertTrue(sectionEnd >= 0)
+        val tampered = (signature.substring(0, sectionEnd + 2) + "SECRET_CANARY: one\r\nsecret_canary: two\r\n" + signature.substring(sectionEnd + 2)).toByteArray()
+        for (name in listOf("META-INF/QA.SF", "meta-inf/qa.sf")) {
+            val changed = entries.entries.associate { (key, value) -> if (key == signatureName) name to tampered else key to value }
+            writeRawJar(provider, changed)
+            writeManifest(directory)
+            for (mode in listOf("verify", "open")) {
+                val (stdout, stderr) = manifestProbe(directory, mode)
+                assertEquals("PACK_REJECTED_PACK_JAR_INVALID", stdout.trim())
+                assertTrue(stderr.isBlank(), "Signature manifest rejection cannot write raw JDK warnings")
+                assertFalse((stdout + stderr).contains("SECRET_CANARY"))
+            }
+        }
+        assertNull(System.getProperty(canary))
+    }
+
+    @Test fun `signature manifest metadata has the same inclusive 64 KiB preflight bound`() {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        val entries = rawJarEntries(provider)
+        val prefix = "Signature-Version: 1.0\n\n"
+        val atLimit = (prefix + "\n".repeat(65_536 - prefix.length)).toByteArray()
+        writeRawJar(provider, entries + ("meta-inf/qa.sf" to atLimit))
+        writeManifest(directory)
+        assertEquals(2, ActionPacks.verifyPack(directory).jarCount)
+        writeRawJar(provider, entries + ("meta-inf/qa.sf" to atLimit + byteArrayOf(10)))
+        writeManifest(directory)
+        rejected("PACK_LIMIT") { ActionPacks.verifyPack(directory) }
+        assertNull(System.getProperty(canary))
+    }
+
     @Test fun `directory entries cannot hide compressed bytes and modular dependency descriptors are not classes`() {
         val directory = pack()
         val helper = directory.resolve("lib/helper.jar")
@@ -345,13 +395,24 @@ class ActionPacksTest {
     }
     private fun providerBytes(path: Path) = java.util.jar.JarFile(path.toFile()).use { jar -> jar.getInputStream(jar.getJarEntry("example/pack/Provider.class")).use { it.readAllBytes() } }
     private fun rawJarManifest(path: Path, manifest: ByteArray) {
-        val contents = java.util.zip.ZipFile(path.toFile()).use { zip -> zip.entries().asSequence()
-            .filter { !it.isDirectory && !it.name.equals("META-INF/MANIFEST.MF", true) }
-            .associate { entry -> entry.name to zip.getInputStream(entry).use { it.readAllBytes() } } }
+        val contents = rawJarEntries(path).filterKeys { !it.equals("META-INF/MANIFEST.MF", true) }
+        writeRawJar(path, linkedMapOf("META-INF/MANIFEST.MF" to manifest).apply { putAll(contents) })
+    }
+    private fun rawJarEntries(path: Path): Map<String, ByteArray> = java.util.zip.ZipFile(path.toFile()).use { zip -> zip.entries().asSequence()
+        .filter { !it.isDirectory }.associate { entry -> entry.name to zip.getInputStream(entry).use { it.readAllBytes() } } }
+    private fun writeRawJar(path: Path, contents: Map<String, ByteArray>) {
         JarOutputStream(Files.newOutputStream(path)).use { output ->
-            output.putNextEntry(JarEntry("META-INF/MANIFEST.MF")); output.write(manifest); output.closeEntry()
             contents.forEach { (name, bytes) -> output.putNextEntry(JarEntry(name)); output.write(bytes); output.closeEntry() }
         }
+    }
+    private fun jdkTool(name: String, vararg arguments: String) {
+        val executable = Path.of(System.getProperty("java.home"), "bin", if (System.getProperty("os.name").startsWith("Windows")) "$name.exe" else name)
+        val output = Files.createTempFile(workspace, "jdk-tool-", ".txt")
+        val process = ProcessBuilder(listOf(executable.toString()) + arguments).redirectErrorStream(true).redirectOutput(output.toFile()).start()
+        try {
+            assertTrue(process.waitFor(60, java.util.concurrent.TimeUnit.SECONDS), "Fixture signing tool must finish")
+            assertEquals(0, process.exitValue(), "Fixture signing tool must succeed")
+        } finally { if (process.isAlive) process.destroyForcibly() }
     }
     private fun manifestProbe(directory: Path, mode: String): Pair<String, String> {
         val classpath = listOf(ActionPackManifestProbe::class.java, ExtensionPackageProvider::class.java, Unit::class.java)
@@ -380,8 +441,18 @@ object ActionPackManifestProbe {
     @JvmStatic fun main(args: Array<String>) {
         val directory = Path.of(args[0])
         try {
-            if (args[1] == "open") ActionPacks.open(directory.parent.parent).use { }
-            else ActionPacks.verifyPack(directory)
+            if (args[1] == "verify") ActionPacks.verifyPack(directory)
+            else ActionPacks.open(directory.parent.parent).use { installed ->
+                if (args[1] == "execute") {
+                    val context = object : ActionExecutionContext {
+                        override val invocationId = "signed-fixture"
+                        override val attempt = 1
+                        override val deadline = Instant.now().plusSeconds(30)
+                        override fun secret(configurationFieldId: String): String = error("No fixture secrets")
+                    }
+                    check(installed.packages().single().executors.getValue("run").execute(context, emptyMap(), emptyMap())["value"] == "ok")
+                }
+            }
             println("PACK_ACCEPTED")
         } catch (error: ActionPackException) {
             check(error.cause == null)
