@@ -231,3 +231,5 @@ For external system integrations, create a scoped, expiring EasyBPM service cred
 
 The experimental [TypeScript Client SDK](client-sdk/README.md) provides typed process, task and message operations for external applications, using credentials supplied by your backend service. It is separate from the JVM SDK used to install trusted Extensions.
 
+For self-managed JVM Actions, [Action Packs](docs/action-packs.md) provide a standalone starter and one-command pack build. Backend and worker verify approved packs from an extensions directory using their standard launch commands; an optional Compose overlay mounts the same directory read-only in both.
+
