@@ -139,6 +139,51 @@ class ActionPacksTest {
         assertNull(System.getProperty(canary))
     }
 
+    @Test fun `BUG-PACK-3 duplicate and malformed jar manifests reject without JVM output or provider initialization`() {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        val invalid = listOf(
+            "Manifest-Version: 1.0\r\nSECRET_CANARY: one\r\nsecret_canary: two\r\n\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\nSECRET_CANARY: one\r\n folded\r\nSECRET_CANARY: two\r\n\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\n\r\nName: sample.txt\r\nSECRET_CANARY: one\r\nSecret_Canary: two\r\n\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\n\r\nName: sample.txt\r\nSECRET_CANARY: one\r\n\r\nName: sample.txt\r\nSECRET_CANARY: two\r\n\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\n\r\n orphan-SECRET_CANARY\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\nSECRET_CANARY:value\r\n\r\n".toByteArray(),
+            "Manifest-Version: 1.0\r\nSECRET_CANARY: ".toByteArray() + byteArrayOf(0xc3.toByte(), 0x28) + "\r\n\r\n".toByteArray()
+        )
+        for (bytes in invalid) {
+            rawJarManifest(provider, bytes)
+            writeManifest(directory)
+            for (mode in listOf("verify", "open")) {
+                val (stdout, stderr) = manifestProbe(directory, mode)
+                assertEquals("PACK_REJECTED_PACK_JAR_INVALID", stdout.trim())
+                assertTrue(stderr.isBlank(), "Rejected manifests cannot write to JVM stderr")
+                assertFalse((stdout + stderr).contains("SECRET_CANARY"))
+            }
+        }
+        assertNull(System.getProperty(canary))
+    }
+
+    @Test fun `valid folded Unicode main and named section manifest values retain JDK loading compatibility`() {
+        val directory = pack()
+        val provider = directory.resolve("lib/provider.jar")
+        // A physical fold is permitted to split a UTF-8 code point. Decode only after unfolding bytes.
+        val unicode = "Manifest-Version: 1.0\r\nTitle: ".toByteArray() + byteArrayOf(0xc3.toByte()) +
+            "\r\n ".toByteArray() + byteArrayOf(0xa9.toByte()) +
+            "\r\nClass-Path: \r\n \r\n\r\nName: sample-é.txt\r\nSHA-256-Digest: abc\r\n def\r\n\r\n".toByteArray()
+        rawJarManifest(provider, unicode)
+        writeManifest(directory)
+        val (verified, verifyErrors) = manifestProbe(directory, "verify")
+        assertEquals("PACK_ACCEPTED", verified.trim()); assertTrue(verifyErrors.isBlank())
+        val (loaded, loadErrors) = manifestProbe(directory, "open")
+        assertEquals("PACK_ACCEPTED\nPROVIDER_INITIALIZED", loaded.trim().replace("\r\n", "\n")); assertTrue(loadErrors.isBlank())
+        rawJarManifest(provider, "Manifest-Version: 1.0\r\nClass-Path: \r\n SECRET_CANARY.jar\r\n\r\n".toByteArray())
+        writeManifest(directory)
+        val (denied, deniedErrors) = manifestProbe(directory, "open")
+        assertEquals("PACK_REJECTED_PACK_JAR_INVALID", denied.trim()); assertTrue(deniedErrors.isBlank())
+        assertFalse((denied + deniedErrors).contains("SECRET_CANARY"))
+    }
+
     @Test fun `directory entries cannot hide compressed bytes and modular dependency descriptors are not classes`() {
         val directory = pack()
         val helper = directory.resolve("lib/helper.jar")
@@ -299,10 +344,49 @@ class ActionPacksTest {
         }
     }
     private fun providerBytes(path: Path) = java.util.jar.JarFile(path.toFile()).use { jar -> jar.getInputStream(jar.getJarEntry("example/pack/Provider.class")).use { it.readAllBytes() } }
+    private fun rawJarManifest(path: Path, manifest: ByteArray) {
+        val contents = java.util.zip.ZipFile(path.toFile()).use { zip -> zip.entries().asSequence()
+            .filter { !it.isDirectory && !it.name.equals("META-INF/MANIFEST.MF", true) }
+            .associate { entry -> entry.name to zip.getInputStream(entry).use { it.readAllBytes() } } }
+        JarOutputStream(Files.newOutputStream(path)).use { output ->
+            output.putNextEntry(JarEntry("META-INF/MANIFEST.MF")); output.write(manifest); output.closeEntry()
+            contents.forEach { (name, bytes) -> output.putNextEntry(JarEntry(name)); output.write(bytes); output.closeEntry() }
+        }
+    }
+    private fun manifestProbe(directory: Path, mode: String): Pair<String, String> {
+        val classpath = listOf(ActionPackManifestProbe::class.java, ExtensionPackageProvider::class.java, Unit::class.java)
+            .map { Path.of(it.protectionDomain.codeSource.location.toURI()).toString() }.distinct().joinToString(java.io.File.pathSeparator)
+        val executable = Path.of(System.getProperty("java.home"), "bin", if (System.getProperty("os.name").startsWith("Windows")) "java.exe" else "java")
+        val stdout = Files.createTempFile(workspace, "manifest-stdout-", ".txt")
+        val stderr = Files.createTempFile(workspace, "manifest-stderr-", ".txt")
+        val process = ProcessBuilder(executable.toString(), "-cp", classpath, ActionPackManifestProbe::class.java.name,
+            directory.toString(), mode).redirectOutput(stdout.toFile()).redirectError(stderr.toFile()).start()
+        try {
+            assertTrue(process.waitFor(20, java.util.concurrent.TimeUnit.SECONDS), "Manifest preflight subprocess must finish")
+            assertEquals(0, process.exitValue(), "Manifest probe must exit normally")
+            return Files.readString(stdout) to Files.readString(stderr)
+        } finally { if (process.isAlive) process.destroyForcibly() }
+    }
     private fun context() = object : ActionExecutionContext {
         override val invocationId = "test"
         override val attempt = 1
         override val deadline = Instant.now().plusSeconds(30)
         override fun secret(configurationFieldId: String): String = error("No secrets in fixture")
+    }
+}
+
+/** Runs in a fresh JVM so actual JDK logger stderr cannot escape a cached in-process stream capture. */
+object ActionPackManifestProbe {
+    @JvmStatic fun main(args: Array<String>) {
+        val directory = Path.of(args[0])
+        try {
+            if (args[1] == "open") ActionPacks.open(directory.parent.parent).use { }
+            else ActionPacks.verifyPack(directory)
+            println("PACK_ACCEPTED")
+        } catch (error: ActionPackException) {
+            check(error.cause == null)
+            println("PACK_REJECTED_${error.code}")
+        }
+        if (System.getProperty("easybpm.action.pack.test.canary") != null) println("PROVIDER_INITIALIZED")
     }
 }

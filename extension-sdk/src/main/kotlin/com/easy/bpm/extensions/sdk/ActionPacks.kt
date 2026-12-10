@@ -1,6 +1,7 @@
 package com.easy.bpm.extensions.sdk
 
 import java.io.Closeable
+import java.io.ByteArrayOutputStream
 import java.net.URL
 import java.net.URLClassLoader
 import java.nio.file.Files
@@ -246,6 +247,7 @@ class ActionPacks private constructor(
                     var count = 0
                     val ownEntries = HashSet<String>()
                     val ownClasses = HashSet<String>()
+                    var manifestBytes: ByteArray? = null
                     val entries = jar.entries()
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
@@ -262,8 +264,11 @@ class ActionPacks private constructor(
                         if (binaryName.endsWith(".class") && binaryName != "module-info.class") ownClasses.add(binaryName)
                         if (binaryName.endsWith(".class") && protected.any { binaryName.startsWith(it) }) fail("PACK_PROTECTED_CLASSES")
                         if (name.equals("META-INF/INDEX.LIST", true)) fail("PACK_JAR_INVALID")
-                        val limit = if (name.equals("META-INF/MANIFEST.MF", true) || name == SERVICE) MAX_MANIFEST else MAX_JAR
+                        val isManifest = name.equals("META-INF/MANIFEST.MF", true)
+                        if (isManifest && manifestBytes != null) fail("PACK_JAR_INVALID")
+                        val limit = if (isManifest || name == SERVICE) MAX_MANIFEST else MAX_JAR
                         if (entry.size > limit) fail("PACK_LIMIT")
+                        val captured = if (isManifest) ByteArrayOutputStream() else null
                         jar.getInputStream(entry).use { input ->
                             val buffer = ByteArray(16_384)
                             var bytes = 0L
@@ -272,16 +277,79 @@ class ActionPacks private constructor(
                                 if (read == -1) break
                                 bytes += read; expanded.expanded += read
                                 if (bytes > limit || expanded.expanded > MAX_TOTAL) fail("PACK_LIMIT")
+                                captured?.write(buffer, 0, read)
                             }
                         }
+                        if (isManifest) manifestBytes = captured!!.toByteArray()
                     }
                     if (ownClasses.any { !packEntries.add("class:$it") }) fail("PACK_JAR_INVALID")
-                    if (!jar.manifest?.mainAttributes?.getValue("Class-Path").isNullOrBlank()) fail("PACK_JAR_INVALID")
+                    manifestBytes?.let { validateJarManifest(it) }
                 }
             } catch (error: Exception) {
                 if (error is ActionPackException) throw error
                 fail("PACK_JAR_INVALID")
             }
+        }
+
+        /**
+         * Do not delegate untrusted bytes to java.util.jar.Manifest: its duplicate-attribute parser
+         * emits raw header names to JVM logging before returning. Validate every section first,
+         * including byte-level folding, so later JDK class loading sees only an unambiguous manifest.
+         */
+        private fun validateJarManifest(bytes: ByteArray) {
+            data class Header(val name: String, val value: ByteArrayOutputStream)
+            var pending: Header? = null
+            var mainSection = true
+            var sectionHasHeaders = false
+            val attributes = HashSet<String>()
+            val sections = HashSet<String>()
+            fun commitHeader() {
+                val header = pending ?: return
+                if (!attributes.add(header.name)) fail("PACK_JAR_INVALID")
+                val value = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(header.value.toByteArray())).toString()
+                if (value.contains('\u0000')) fail("PACK_JAR_INVALID")
+                if (!mainSection && !sectionHasHeaders) {
+                    if (header.name != "name" || value.isEmpty() || !sections.add(value)) fail("PACK_JAR_INVALID")
+                }
+                if (mainSection && header.name == "class-path" && value.any { it != ' ' && it != '\t' }) fail("PACK_JAR_INVALID")
+                sectionHasHeaders = true
+                pending = null
+            }
+            if (bytes.isEmpty()) fail("PACK_JAR_INVALID")
+            var offset = 0
+            while (offset < bytes.size) {
+                val start = offset
+                while (offset < bytes.size && bytes[offset] != 10.toByte()) offset++
+                // JDK manifest readers require a terminated physical line fitting their 512-byte buffer.
+                if (offset == bytes.size || offset - start + 1 > 512) fail("PACK_JAR_INVALID")
+                var end = offset
+                if (end > start && bytes[end - 1] == 13.toByte()) end--
+                if ((start until end).any { bytes[it] == 13.toByte() }) fail("PACK_JAR_INVALID")
+                offset++
+                if (end == start) {
+                    commitHeader()
+                    mainSection = false
+                    sectionHasHeaders = false
+                    attributes.clear()
+                } else if (bytes[start] == 32.toByte()) {
+                    val header = pending ?: fail("PACK_JAR_INVALID")
+                    header.value.write(bytes, start + 1, end - start - 1)
+                } else {
+                    commitHeader()
+                    var colon = start
+                    while (colon < end && bytes[colon] != 58.toByte()) colon++
+                    if (colon - start !in 1..70 || colon + 1 >= end || bytes[colon + 1] != 32.toByte()) fail("PACK_JAR_INVALID")
+                    if ((start until colon).any { index ->
+                        val char = bytes[index].toInt() and 255
+                        char !in 65..90 && char !in 97..122 && char !in 48..57 && char != 45 && char != 95
+                    }) fail("PACK_JAR_INVALID")
+                    val name = String(bytes, start, colon - start, StandardCharsets.US_ASCII).lowercase(Locale.ROOT)
+                    val value = ByteArrayOutputStream().apply { write(bytes, colon + 2, end - colon - 2) }
+                    pending = Header(name, value)
+                }
+            }
+            commitHeader()
         }
         private class PackClassLoader(urls: Array<URL>, parent: ClassLoader) : URLClassLoader(urls, parent) {
             override fun getResources(name: String): Enumeration<URL> = if (name == SERVICE) findResources(name) else super.getResources(name)
