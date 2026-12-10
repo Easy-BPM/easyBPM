@@ -267,7 +267,8 @@ class ActionPacks private constructor(
                         val isManifest = name.equals("META-INF/MANIFEST.MF", true)
                         // SignatureFileVerifier also feeds .SF bytes to the JDK manifest parser.
                         val isSignatureManifest = name.startsWith("META-INF/", true) && name.endsWith(".SF", true)
-                        val isManifestMetadata = isManifest || isSignatureManifest
+                        val isSignatureBlock = name.startsWith("META-INF/", true) && listOf(".RSA", ".DSA", ".EC").any { name.endsWith(it, true) }
+                        val isManifestMetadata = isManifest || isSignatureManifest || isSignatureBlock
                         if (isManifestMetadata && !manifestNames.add(name.uppercase(Locale.ROOT))) fail("PACK_JAR_INVALID")
                         val limit = if (isManifestMetadata || name == SERVICE) MAX_MANIFEST else MAX_JAR
                         if (entry.size > limit) fail("PACK_LIMIT")
@@ -283,7 +284,10 @@ class ActionPacks private constructor(
                                 captured?.write(buffer, 0, read)
                             }
                         }
-                        captured?.let { validateJarManifest(it.toByteArray()) }
+                        captured?.let {
+                            if (isSignatureBlock) validateDetachedSignatureBlock(it.toByteArray())
+                            else validateJarManifest(it.toByteArray())
+                        }
                     }
                     if (ownClasses.any { !packEntries.add("class:$it") }) fail("PACK_JAR_INVALID")
                 }
@@ -352,6 +356,84 @@ class ActionPacks private constructor(
                 }
             }
             commitHeader()
+        }
+
+        /**
+         * The v1 pack profile permits standard DER SignedData with detached content only. This
+         * structural check prevents hidden embedded .SF text from reaching the JDK manifest parser.
+         * It does not verify certificates, algorithms or signatures; that remains the JDK's job.
+         */
+        private fun validateDetachedSignatureBlock(bytes: ByteArray) {
+            val der = SignatureDer(bytes)
+            val outer = der.tree()
+            if (outer.tag != 0x30) fail("PACK_JAR_INVALID")
+            val contentInfo = der.children(outer)
+            val signedDataOid = byteArrayOf(0x2a, 0x86.toByte(), 0x48, 0x86.toByte(), 0xf7.toByte(), 0x0d, 0x01, 0x07, 0x02)
+            val dataOid = signedDataOid.copyOf().apply { this[lastIndex] = 0x01 }
+            if (contentInfo.size != 2 || !der.oid(contentInfo[0], signedDataOid) || contentInfo[1].tag != 0xa0) fail("PACK_JAR_INVALID")
+            val wrapped = der.children(contentInfo[1])
+            if (wrapped.size != 1 || wrapped.single().tag != 0x30) fail("PACK_JAR_INVALID")
+            val signedData = der.children(wrapped.single())
+            if (signedData.size !in 4..6 || signedData[0].tag != 0x02 || signedData[0].start == signedData[0].end ||
+                signedData[1].tag != 0x31 || signedData[2].tag != 0x30) fail("PACK_JAR_INVALID")
+            val encapsulated = der.children(signedData[2])
+            // Even an empty explicitly embedded eContent is outside the detached-only profile.
+            if (encapsulated.size != 1 || !der.oid(encapsulated.single(), dataOid)) fail("PACK_JAR_INVALID")
+            var next = 3
+            if (signedData.getOrNull(next)?.tag == 0xa0) next++ // Optional certificates.
+            if (signedData.getOrNull(next)?.tag == 0xa1) next++ // Optional CRLs.
+            if (next != signedData.lastIndex || signedData[next].tag != 0x31) fail("PACK_JAR_INVALID")
+        }
+
+        private data class DerElement(val tag: Int, val start: Int, val end: Int)
+        private class SignatureDer(private val bytes: ByteArray) {
+            fun tree(): DerElement {
+                val root = read(0, bytes.size)
+                if (root.end != bytes.size) fail("PACK_JAR_INVALID")
+                var nodes = 0
+                fun walk(element: DerElement, depth: Int) {
+                    if (++nodes > 10_000 || depth > 32) fail("PACK_JAR_INVALID")
+                    if ((element.tag and 0x20) != 0) {
+                        var offset = element.start
+                        while (offset < element.end) {
+                            val child = read(offset, element.end)
+                            walk(child, depth + 1)
+                            offset = child.end
+                        }
+                    }
+                }
+                walk(root, 0)
+                return root
+            }
+            fun children(element: DerElement): List<DerElement> {
+                val result = ArrayList<DerElement>()
+                var offset = element.start
+                while (offset < element.end) {
+                    val child = read(offset, element.end)
+                    result.add(child); offset = child.end
+                }
+                return result
+            }
+            fun oid(element: DerElement, value: ByteArray): Boolean = element.tag == 0x06 &&
+                element.end - element.start == value.size && value.indices.all { bytes[element.start + it] == value[it] }
+            private fun read(offset: Int, limit: Int): DerElement {
+                if (offset < 0 || offset + 2 > limit) fail("PACK_JAR_INVALID")
+                val tag = bytes[offset].toInt() and 255
+                if (tag == 0 || (tag and 31) == 31) fail("PACK_JAR_INVALID") // No EOC or high-tag-number encodings.
+                var cursor = offset + 1
+                val first = bytes[cursor++].toInt() and 255
+                var length = first.toLong()
+                if (first >= 128) {
+                    val count = first and 127
+                    if (count !in 1..4 || cursor + count > limit || bytes[cursor] == 0.toByte()) fail("PACK_JAR_INVALID")
+                    length = 0
+                    repeat(count) { length = length * 256 + (bytes[cursor++].toInt() and 255) }
+                    if (length < 128) fail("PACK_JAR_INVALID") // Long-form lengths must be minimal.
+                }
+                val end = cursor.toLong() + length
+                if (end > limit) fail("PACK_JAR_INVALID")
+                return DerElement(tag, cursor, end.toInt())
+            }
         }
         private class PackClassLoader(urls: Array<URL>, parent: ClassLoader) : URLClassLoader(urls, parent) {
             override fun getResources(name: String): Enumeration<URL> = if (name == SERVICE) findResources(name) else super.getResources(name)
