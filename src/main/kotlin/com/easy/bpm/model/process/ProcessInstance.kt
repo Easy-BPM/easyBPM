@@ -69,5 +69,10 @@ data class ProcessInstance(
          * Populated by parent when creating this child instance.
          */
         @Column(name = "completion_node_id", nullable = true, length = 255)
-        var completionNodeId: String? = null
+        var completionNodeId: String? = null,
+
+        @get:com.fasterxml.jackson.annotation.JsonIgnore
+        @field:org.hibernate.annotations.ColumnDefault("1")
+        @Column(name = "execution_model_version", nullable = false)
+        val executionModelVersion: Int = 1
 )
