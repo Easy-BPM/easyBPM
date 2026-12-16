@@ -4,8 +4,19 @@ import com.easy.bpm.enum.ProcessStatus
 import com.easy.bpm.model.process.ProcessDefinition
 import com.easy.bpm.model.process.ProcessInstance
 import com.easy.bpm.repository.process.ProcessInstanceRepository
+import com.easy.bpm.repository.task.TaskRepository
+import com.easy.bpm.model.task.Task
+import com.easy.bpm.service.process.ProcessInstanceTimelineService
+import com.easy.bpm.service.variable.HistoricVariableArchiver
 import com.easy.bpm.service.process.GatewayService
 import com.easy.bpm.service.process.tokens.*
+import com.easy.bpm.service.process.ProcessWorkerCallbackService
+import com.easy.bpm.service.process.ProcessNavigator
+import com.easy.bpm.service.process.ProcessExecutionEngine
+import com.easy.bpm.service.process.ServiceTaskOutputMapper
+import com.easy.bpm.service.process.ProcessVariableManager
+import com.easy.bpm.service.process.handler.ProcessWorkerCallbackHandler
+import com.easy.bpm.service.metrics.MetricsService
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.mockk.*
 import org.flywaydb.core.Flyway
@@ -20,6 +31,92 @@ import org.testcontainers.utility.DockerImageName
 import java.util.UUID
 
 class OccurrenceRoutingCoordinatorIntegrationTest {
+    @Test fun `duplicate model two task completion cannot create another downstream occurrence`() {
+        PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine")).use { pg ->
+            pg.start()
+            val data = DriverManagerDataSource(pg.jdbcUrl, pg.username, pg.password)
+            Flyway.configure().dataSource(data).load().migrate()
+            val jdbc = JdbcTemplate(data)
+            val tx = TransactionTemplate(DataSourceTransactionManager(data))
+            val mapper = ObjectMapper()
+            val xml = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"><process id="duplicate-task">
+                <userTask id="review"/><endEvent id="done"/><sequenceFlow id="next" sourceRef="review" targetRef="done"/>
+                </process></definitions>"""
+            val definitionId = jdbc.queryForObject("INSERT INTO process_definition(process_id,version,definition_json) VALUES ('duplicate-task',1,?) RETURNING id", Long::class.java, xml)!!
+            val process = jdbc.queryForObject("INSERT INTO process_instance(process_definition_id,status,current_nodes,node_history,execution_model_version) VALUES (?,'ACTIVE','[\"review\"]'::jsonb,'[]'::jsonb,2) RETURNING id", Long::class.java, definitionId)!!
+            val instance = ProcessInstance(id = process, processDefinition = ProcessDefinition(id = definitionId, key = "duplicate-task", definitionJson = xml), status = ProcessStatus.ACTIVE, currentNode = listOf("review"), executionModelVersion = 2)
+            val repository = mockk<ProcessInstanceRepository>()
+            every { repository.findByIdForUpdate(process) } answers { jdbc.queryForObject("SELECT id FROM process_instance WHERE id=? FOR UPDATE", Long::class.java, process); instance }
+            every { repository.save(any()) } answers { firstArg() }
+            val ledger = ExecutionTokenLedger(jdbc)
+            val work = OccurrenceWorkStore(jdbc)
+            val notifications = OccurrenceNotifications(jdbc, mapper)
+            val taskRepository = mockk<TaskRepository>()
+            val token = tx.execute {
+                val id = ledger.initialize(process, UUID.randomUUID(), listOf(TokenDestination("review", null))).tokenIds.single()
+                val operation = UUID.randomUUID()
+                work.schedule(process, id, operation, "EXECUTE")
+                jdbc.update("UPDATE process_execution_work SET entered_at=clock_timestamp() WHERE id=?", operation)
+                id
+            }!!
+            val taskId = jdbc.queryForObject("INSERT INTO task(process_instance_id,node_id,status,created_at,execution_token_id) VALUES (?,'review','PENDING',now(),?) RETURNING id", Long::class.java, process, token)!!
+            val task = Task(id = taskId, processInstanceId = process, nodeId = "review", executionTokenId = token)
+            every { taskRepository.findByIdForUpdate(taskId) } returns java.util.Optional.of(task)
+            val timeline = mockk<ProcessInstanceTimelineService>(relaxed = true)
+            val routing = OccurrenceRoutingCoordinator(repository, mapper, mockk<GatewayService>(), ledger, work, jdbc,
+                taskRepository, mockk<HistoricVariableArchiver>(relaxed = true), timeline, mockk<MetricsService>(relaxed = true))
+            val completion = OccurrenceTaskCompletion(repository, taskRepository, mapper, ledger, routing, notifications, timeline, jdbc)
+            val first = tx.execute { completion.tryComplete(taskId, "reviewer", emptyMap(), { }, { _, _, _ -> }, { t -> t.status = com.easy.bpm.enum.TaskStatus.COMPLETED }) }
+            assertTrue(first!!)
+            assertEquals(1, ledger.marking(process).count { it.nodeId == "done" })
+            assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM process_execution_token WHERE process_instance_id=? AND node_id='done'", Long::class.java, process))
+            val duplicate = assertThrows(IllegalStateException::class.java) {
+                tx.execute { completion.tryComplete(taskId, "reviewer", emptyMap(), { }, { _, _, _ -> }, { }) }
+            }
+            assertTrue(duplicate.message.orEmpty().contains("already completed"))
+            assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM process_execution_token WHERE process_instance_id=? AND node_id='done'", Long::class.java, process))
+            assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM process_execution_work WHERE process_instance_id=? AND execution_token_id IN (SELECT id FROM process_execution_token WHERE node_id='done')", Long::class.java, process))
+        }
+    }
+
+    @Test fun `duplicate model two worker result is idempotent by occurrence attempt and fence`() {
+        PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine")).use { pg ->
+            pg.start()
+            val data = DriverManagerDataSource(pg.jdbcUrl, pg.username, pg.password)
+            Flyway.configure().dataSource(data).load().migrate()
+            val jdbc = JdbcTemplate(data)
+            val tx = TransactionTemplate(DataSourceTransactionManager(data))
+            val mapper = ObjectMapper()
+            val xml = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"><process id="duplicate-worker">
+                <serviceTask id="http"/><endEvent id="done"/><sequenceFlow id="next" sourceRef="http" targetRef="done"/></process></definitions>"""
+            val definitionId = jdbc.queryForObject("INSERT INTO process_definition(process_id,version,definition_json) VALUES ('duplicate-worker',1,?) RETURNING id", Long::class.java, xml)!!
+            val process = jdbc.queryForObject("INSERT INTO process_instance(process_definition_id,status,current_nodes,node_history,execution_model_version) VALUES (?,'ACTIVE','[\"http\"]'::jsonb,'[]'::jsonb,2) RETURNING id", Long::class.java, definitionId)!!
+            val instance = ProcessInstance(id = process, processDefinition = ProcessDefinition(id = definitionId, key = "duplicate-worker", definitionJson = xml), status = ProcessStatus.ACTIVE, currentNode = listOf("http"), executionModelVersion = 2)
+            val repository = mockk<ProcessInstanceRepository>()
+            every { repository.findByIdForUpdate(process) } answers { jdbc.queryForObject("SELECT id FROM process_instance WHERE id=? FOR UPDATE", Long::class.java, process); instance }
+            every { repository.save(any()) } answers { firstArg() }
+            val ledger = ExecutionTokenLedger(jdbc)
+            val work = OccurrenceWorkStore(jdbc)
+            val token = tx.execute { ledger.initialize(process, UUID.randomUUID(), listOf(TokenDestination("http", null))).tokenIds.single() }!!
+            val operation = UUID.randomUUID()
+            val fence = UUID.randomUUID()
+            tx.execute {
+                work.schedule(process, token, operation, "EXECUTE")
+                jdbc.update("UPDATE process_execution_work SET state='RUNNING',attempt=1,fence=?,entered_at=now(),lease_until=now()+interval '2 minutes' WHERE id=?", fence, operation)
+            }
+            val routing = OccurrenceRoutingCoordinator(repository, mapper, mockk<GatewayService>(), ledger, work, jdbc,
+                mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true))
+            val callback = ProcessWorkerCallbackService(mockk<MetricsService>(relaxed = true), mockk<ProcessNavigator>(), mockk<ProcessExecutionEngine>(),
+                mockk<ProcessWorkerCallbackHandler>(), repository, jdbc, routing, mockk<OccurrenceFailureService>(), mapper,
+                mockk(relaxed = true), mockk(relaxed = true))
+            repeat(2) { tx.execute { callback.handleOccurrenceResult(process, "http", token, operation, 1, fence, mapOf("ok" to "true"), null) } }
+            assertEquals(1, ledger.marking(process).count { it.nodeId == "done" })
+            assertEquals("SUCCEEDED", jdbc.queryForObject("SELECT state FROM process_execution_work WHERE id=?", String::class.java, operation))
+            assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM process_execution_token WHERE process_instance_id=? AND node_id='done'", Long::class.java, process))
+            assertEquals(1L, jdbc.queryForObject("SELECT count(*) FROM process_execution_work WHERE process_instance_id=? AND state='SUCCEEDED'", Long::class.java, process))
+        }
+    }
+
     @Test fun `model two error boundary resolves only its occurrence and releases a waiting join`() {
         PostgreSQLContainer(DockerImageName.parse("postgres:16-alpine")).use { pg ->
             pg.start()

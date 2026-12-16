@@ -18,7 +18,8 @@
     "test:extensions": "node --experimental-strip-types --test utils/extensionActions.test.ts",
     "test:extensions:ui": "node tests/extensions-editor-ui.mjs && node tests/extensions-app-ui.mjs",
     "test:form-preview:ui": "node tests/form-preview-ui.mjs",
-    "test:bpmn-codec": "node --experimental-strip-types --test utils/bpmnXml.test.ts"
+    "test:bpmn-codec": "node --experimental-strip-types --test utils/bpmnXml.test.ts",
+    "test:inclusive-gateway:ui": "node tests/inclusive-gateway-ui.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
