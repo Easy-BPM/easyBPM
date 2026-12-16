@@ -266,5 +266,30 @@ class GatewayServiceTest : FunSpec() {
             result.shouldBeEmpty()
         }
     }
+
+    context("inclusive gateway condition types") {
+        test("should evaluate boolean numeric null and nested JSON variables without string coercion") {
+            val values = mapOf(
+                "enabled" to objectMapper.readTree("true"),
+                "amount" to objectMapper.readTree("12.75"),
+                "optional" to objectMapper.nullNode(),
+                "assessment" to objectMapper.readTree("""{"risk":{"score":0.25}}""")
+            )
+            every { mockProcessVariableRepository.findByProcessInstanceIdAndName(100, any()) } answers {
+                val name = secondArg<String>()
+                values[name]?.let { ProcessVariable(processInstanceId = 100, name = name, value = it) }
+            }
+            val instance = ProcessInstance(
+                id = 100,
+                processDefinition = ProcessDefinition(id = 1, processName = "typed", definitionJson = "{}", version = 1),
+                status = com.easy.bpm.enum.ProcessStatus.ACTIVE
+            )
+
+            gatewayService.evaluateCondition("${'$'}{enabled} == true", instance) shouldBe true
+            gatewayService.evaluateCondition("${'$'}{amount} > 12", instance) shouldBe true
+            gatewayService.evaluateCondition("${'$'}{optional} == null", instance) shouldBe true
+            gatewayService.evaluateCondition("${'$'}{assessment.risk.score} < 0.5", instance) shouldBe true
+        }
+    }
     }
 }

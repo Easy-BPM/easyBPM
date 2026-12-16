@@ -11,7 +11,7 @@ data class TokenDestination(val nodeId: String, val incomingFlowId: String?)
 data class JoinFiring(val fired: Boolean, val replay: Boolean, val tokenIds: List<UUID>)
 data class TokenTransitionResult(val applied: Boolean, val tokenIds: List<UUID>)
 
-/** Dormant foundation: no production starter enables model 2 in this milestone. */
+/** Durable model-2 occurrence ledger; admission remains operator-gated until acceptance passes. */
 @Service
 class ExecutionTokenLedger(private val jdbc: JdbcTemplate) {
     private fun lock(process: Long, allowTerminal: Boolean = false) {

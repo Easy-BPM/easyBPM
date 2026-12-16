@@ -108,7 +108,7 @@ class IncidentController(
 
     @PostMapping("/{id}/retry")
     @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('ACCESS_BPM_ADMIN')")
-    @Operation(summary = "Retry incident", description = "Retry recoverable worker/API, SLA, or pinned decision-task work")
+    @Operation(summary = "Retry incident", description = "Retry recoverable worker, model-2 occurrence, API, SLA, or pinned decision-task work")
     fun retryIncident(
         @PathVariable id: Long,
         @RequestBody(required = false) request: IncidentRetryRequest?,

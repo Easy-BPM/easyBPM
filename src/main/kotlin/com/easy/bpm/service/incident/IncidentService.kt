@@ -38,7 +38,8 @@ class IncidentService(
     private val workerRequestRepository: WorkerRequestRepository,
     private val rabbitPublisher: RabbitPublisher,
     private val objectMapper: ObjectMapper,
-    private val timelineService: ProcessInstanceTimelineService
+    private val timelineService: ProcessInstanceTimelineService,
+    private val occurrenceRetry: OccurrenceIncidentRetryService? = null
 ) {
     fun getIncidents(
         status: IncidentStatus?,
@@ -153,8 +154,8 @@ class IncidentService(
         val incident = incidentRepository.findById(id)
             .orElseThrow { IllegalArgumentException("Incident not found") }
 
-        if (incident.source != IncidentSource.WORKER) {
-            throw IllegalStateException("Only WORKER incidents can be retried")
+        if (incident.source !in setOf(IncidentSource.WORKER, IncidentSource.PROCESS_ENGINE)) {
+            throw IllegalStateException("This incident source cannot be retried")
         }
 
         val nodeId = incident.nodeId
@@ -162,6 +163,11 @@ class IncidentService(
 
         val instance = processInstanceRepository.findById(incident.processInstanceId)
             .orElseThrow { IllegalStateException("Process instance not found") }
+
+        if (instance.executionModelVersion == 2) {
+            return requireNotNull(occurrenceRetry) { "Occurrence incident retry is unavailable" }.retry(incident, requestedBy)
+        }
+        if (incident.source != IncidentSource.WORKER) throw IllegalStateException("Only legacy WORKER incidents can be retried")
 
         val definition = BpmnXmlCodec.parseDefinition(instance.processDefinition.definitionJson, objectMapper)
         val node = findNode(definition, nodeId)

@@ -250,6 +250,26 @@ class CallActivityIntegrationTest(
     }
 
     @Test
+    fun `legacy parent resumes through legacy path when a model two child returns`() {
+        val parentDef = processService.deployProcess(legacyJsonFixtureToBpmnXml(objectMapper.readTree(parentProcessJson)))
+        processService.deployProcess(legacyJsonFixtureToBpmnXml(objectMapper.readTree(childProcessJson)))
+        val parent = processService.startProcessInstance(parentDef.id)
+        val child = processInstanceRepository.findByParentInstanceId(parent.id).single()
+        assertThat(parent.executionModelVersion).isEqualTo(1)
+        assertThat(child.executionModelVersion).isEqualTo(1)
+
+        val modelTwoChild = child.copy(executionModelVersion = 2, status = ProcessStatus.COMPLETED)
+        processInstanceRepository.save(modelTwoChild)
+        callActivityHandler.handleChildCompletion(modelTwoChild)
+
+        val resumedParent = processInstanceRepository.findById(parent.id).orElseThrow()
+        assertThat(resumedParent.executionModelVersion).isEqualTo(1)
+        assertThat(resumedParent.status).isEqualTo(ProcessStatus.ACTIVE)
+        assertThat(resumedParent.currentNode).containsExactly("end")
+        assertThat(callActivityMappingRepository.findByChildInstanceId(child.id)).isNull()
+    }
+
+    @Test
     fun `three-level nesting - parent → child → grandchild`() {
         // Deploy all three process levels
         val parentDef = processService.deployProcess(legacyJsonFixtureToBpmnXml(objectMapper.readTree(parentProcessJson)))

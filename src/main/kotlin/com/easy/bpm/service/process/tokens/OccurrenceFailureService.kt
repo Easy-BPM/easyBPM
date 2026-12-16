@@ -40,15 +40,15 @@ class OccurrenceFailureService(
         if (instance.status !in setOf(ProcessStatus.ACTIVE, ProcessStatus.WAITING) || record[1] !in setOf("PENDING", "RUNNING", "FAILED") || record[3] !in setOf("ACTIVE", "WAITING")) throw TokenLedgerException("STALE_SOURCE")
         val node = record[2] as String
         jdbc.update("UPDATE process_execution_work SET state='FAILED',fence=NULL,lease_until=NULL,result=coalesce(result,'{}'::jsonb)||jsonb_build_object('failureCode',CAST(? AS text)) WHERE process_instance_id=? AND id=?", code, process, operation)
-        val pendingTasks = tasks.findByProcessInstanceId(process).filter { it.status == com.easy.bpm.enum.TaskStatus.PENDING }
+        val pendingTasks = tasks.findByProcessInstanceId(process).filter { it.executionTokenId == token && it.status == com.easy.bpm.enum.TaskStatus.PENDING }
         pendingTasks.forEach { task -> historicVariables.archiveTaskVariables(task); tasks.delete(task) }
-        jdbc.update("UPDATE message_subscription SET status='FAILED' WHERE process_instance_id=? AND status IN ('AWAITING','RECEIVED')", process)
-        // A no-boundary failure terminates the process. Cancel every other live branch and its durable work.
-        ledger.cancel(process)
-        work.cancel(process)
-        notifications.cancel(process)
+        jdbc.update("UPDATE message_subscription SET status='FAILED' WHERE process_instance_id=? AND execution_token_id=? AND status IN ('AWAITING','RECEIVED')", process, token)
+        // Pause the process without discarding sibling occurrences. An authorized retry
+        // can requeue only the failed operation while preserving join arrivals and waits.
+        jdbc.update("UPDATE process_execution_outbox SET state='CANCELLED',lease_id=NULL,lease_until=NULL WHERE process_instance_id=? AND work_id=? AND attempt=? AND state IN ('PENDING','LEASED')", process, operation, record[0])
+        notifications.cancel(process, token)
         instance.status = ProcessStatus.FAILED
-        instance.currentNode = emptyList()
+        instance.currentNode = ledger.marking(process).map { it.nodeId }.distinct()
         instance.errorNodeId = node
         instance.errorMessage = code
         instances.save(instance)
