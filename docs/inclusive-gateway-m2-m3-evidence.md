@@ -6,14 +6,14 @@ Status: implementation and broad module suites pass; issue acceptance is **not y
 
 | Criteria | Evidence | Coverage boundary |
 | --- | --- | --- |
-| AC-1 | `OccurrenceRoutingCoordinatorIntegrationTest` — `atomic routing creates recoverable same-node work and replays without reevaluation`; `InclusiveGatewayXmlTest` | PostgreSQL-backed coordinator verifies atomic condition failure, no partial marking, same-target multiple flows and replay. Does not yet demonstrate a complete process journey for all true/false/default/null/numeric expression combinations. |
-| AC-2 | `OccurrenceRoutingCoordinatorIntegrationTest` — waiting join, bounded scan, marking-change wake-up | Exercises waiting and reevaluation against PostgreSQL; comprehensive selected-subset and reversed-arrival actual journeys, including a branch ending elsewhere, remain unproven. |
-| AC-3 | `OccurrenceRoutingCoordinatorIntegrationTest` — cycles, bounded scan; token ledger unit/integration coverage | Cycle identity and repeated scanning are present. Nested/unstructured diagrams, surplus arrivals on one incoming flow, and two end-to-end loop iterations with downstream work counts remain unproven. |
-| AC-4 | `OccurrenceWorkStoreIntegrationTest` — rollback, reconstructed store, concurrent lease race and recovery; `OccurrenceNotificationBrokerIntegrationTest` — redelivery; `OccurrenceRoutingCoordinatorIntegrationTest` — replay | Verifies several persistence/idempotency mechanisms. Simultaneous runtime arrivals under barriers, full restart reconstruction of an active gateway journey, duplicate message/timer/callback races and retry-after-rollback journey are not all covered together. |
+| AC-1 | `OccurrenceRoutingCoordinatorIntegrationTest` — `postgres OR journeys wait for selected arrivals and recover after service reconstruction`; `InclusiveGatewayXmlTest` | PostgreSQL process journeys cover selected branches, native default when no condition matches, surplus occurrences and combined join/split. Gateway condition unit tests cover boolean, decimal, null and nested JSON values. |
+| AC-2 | `OccurrenceRoutingCoordinatorIntegrationTest` — PostgreSQL OR journeys | Covers arrivals in reverse order, an upstream reachable active token, service reconstruction while waiting, selected subsets and a branch ending elsewhere. |
+| AC-3 | `OccurrenceRoutingCoordinatorIntegrationTest` — PostgreSQL OR journeys | Covers nested joins, two loop iterations, surplus occurrences on one incoming flow, and combined join/split. |
+| AC-4 | `OccurrenceWorkStoreIntegrationTest`; `OccurrenceNotificationBrokerIntegrationTest`; `OccurrenceRoutingCoordinatorIntegrationTest`; `OccurrenceLifecycleIntegrationTest` | Covers persistence/recovery, concurrent OR arrivals under barriers, replay, lifecycle invalidation, and exact occurrence retry while preserving a waiting join arrival. Duplicate message/timer/callback races are not all covered as a single gateway journey. |
 | AC-5 | Backend `InclusiveGatewayXmlTest`; Modeler `utils/bpmnXml.test.ts` (4 cases); `qa-processes/processes/qa-inclusive-gateway-default.bpmn` | Native default/condition codec and Modeler round trips/diagnostics are covered. A browser-driven author → edit → deploy journey is not automated. |
-| AC-6 | `OccurrenceNodeEntryIntegrationTest`, `OccurrenceWorkStoreIntegrationTest`, existing task/message/timer/call-activity tests | Entry and cancellation primitives are tested; active-join lifecycle matrix for stop/move/delete/error/retry plus late callbacks/timers and full XOR/AND regressions needs explicit coverage. |
-| AC-7 | `OccurrenceWorkStoreIntegrationTest` — Flyway target V50 populated legacy task/message/worker rows then latest migrations; `ProcessInstanceStarterTest` — model-2 graph preflight | Populated model-1 wait/job rows remain version 1 and usable through the migration test. Dedicated permission/visibility assertions and an active legacy parent/new child compatibility journey remain unproven. |
-| AC-8 | `./gradlew.bat test :worker:test --no-daemon` passed; Modeler lint, codec tests and build passed in the preceding validation; independent QA performed | AC-specific gaps above remain; QA verdict is `CHANGES_REQUESTED`, so this criterion is not met. |
+| AC-6 | `OccurrenceNodeEntryIntegrationTest`, `OccurrenceWorkStoreIntegrationTest`, `OccurrenceLifecycleIntegrationTest`; existing task/message/timer/call-activity tests | Covers stop/move/delete invalidation, late work fencing, exact occurrence retry and error-boundary occurrence resolution. Dedicated full XOR/AND regression evidence still requires independent QA review. |
+| AC-7 | `OccurrenceWorkStoreIntegrationTest` — Flyway target V50 populated legacy task/message/worker rows then latest migrations; `ProcessInstanceStarterTest`; `CallActivityIntegrationTest` | Legacy rows remain version 1; a model-1 parent resumes through the legacy path after starting a model-2 child. Dedicated permission/visibility assertions still need review. |
+| AC-8 | `./gradlew.bat test :worker:test --no-daemon` passed; Modeler lint, codec tests and build passed in the preceding validation; independent QA re-review pending | Full backend/worker suite passes. Acceptance remains open until independent QA re-reviews the current diff and remaining UI/authorization evidence is resolved. |
 
 ## Admission and compatibility guard
 
@@ -24,10 +24,9 @@ Status: implementation and broad module suites pass; issue acceptance is **not y
 
 ## Remaining work before issue completion
 
-1. Add PostgreSQL actual-process journeys for subset OR joins, reversed arrival order, branch ending elsewhere, nested/unstructured graphs, surplus same-incoming tokens, and two loop iterations with downstream work identity/count assertions.
-2. Add barrier-driven concurrent arrivals and duplicate task/callback/message/timer delivery tests, then restart-like recovery of an active waiting OR journey and retry/rollback assertions.
-3. Add active-join lifecycle coverage for stop/move/delete/error/retry and late-result non-revival; include full legacy XOR/AND regression evidence.
-4. Add a mixed-version active model-1 parent/new model-2 child journey and explicit authorization/visibility regression evidence.
-5. Add or record a realistic Modeler author/edit/import/export/deploy test, and have independent QA re-review the exact final source.
+1. Add duplicate task/callback/message/timer delivery assertions and a complete gateway journey covering those races.
+2. Close explicit authorization/visibility and full legacy XOR/AND regression evidence in independent QA.
+3. Add or record a realistic Modeler author/edit/import/export/deploy test. Browser automation could not reach the local Modeler in this environment, so visual interaction remains unverified.
+4. Have independent QA re-review the exact final source and update this report with its verdict.
 
 Until these items pass independent QA, leave the issue open and keep the admission flag off in production.

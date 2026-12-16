@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
-/** Dormant entry adapter; a wait is materialized once and is never routed as completed work. */
+/** Materializes node work for a durable model-2 occurrence; waits remain live until their own completion. */
 @Service
 class OccurrenceNodeEntry(
     private val instances: ProcessInstanceRepository,

@@ -10,7 +10,7 @@ data class DispatchLease(val id: UUID, val processId: Long, val workId: UUID, va
 data class ReevaluationPass(val generation: Long, val cursor: String?)
 data class JoinScan(val generation: Long, val remaining: List<String>)
 
-/** Durable scheduling primitives. Admission and runtime adapters deliberately remain dormant. */
+/** Durable dispatch, retry and reevaluation records for gated model-2 execution. */
 @Service
 class OccurrenceWorkStore(private val jdbc: JdbcTemplate, private val mapper: ObjectMapper = ObjectMapper()) {
     private fun lock(process: Long, active: Boolean = true) {
@@ -86,6 +86,23 @@ class OccurrenceWorkStore(private val jdbc: JdbcTemplate, private val mapper: Ob
         return jdbc.update("""UPDATE process_execution_work w SET entered_at=clock_timestamp()
             WHERE w.process_instance_id=? AND w.id=? AND w.kind='EXECUTE' AND w.state='PENDING' AND w.entered_at IS NULL
             AND EXISTS(SELECT 1 FROM process_execution_token t WHERE t.id=w.execution_token_id AND t.status IN ('ACTIVE','WAITING'))""", process, operation) == 1
+    }
+
+    /** Requeues one failed model-2 occurrence as a new fenced execution attempt. */
+    @Transactional
+    fun retryFailed(process: Long, token: UUID, operation: UUID): Int {
+        lock(process, active = false)
+        val instanceStatus = jdbc.queryForObject("SELECT status FROM process_instance WHERE id=?", String::class.java, process)
+        if (instanceStatus != "FAILED") throw TokenLedgerException("PROCESS_NOT_FAILED")
+        if (jdbc.queryForObject("SELECT count(*) FROM process_execution_token WHERE process_instance_id=? AND id=? AND status IN ('ACTIVE','WAITING')", Long::class.java, process, token) != 1L)
+            throw TokenLedgerException("STALE_SOURCE")
+        val changed = jdbc.update("""UPDATE process_execution_work SET state='PENDING',attempt=attempt+1,entered_at=NULL,
+            fence=NULL,lease_until=NULL,result='{}'::jsonb
+            WHERE process_instance_id=? AND id=? AND execution_token_id=? AND kind='EXECUTE' AND state='FAILED'""", process, operation, token)
+        if (changed != 1) throw TokenLedgerException("WORK_NOT_FAILED")
+        val attempt = jdbc.queryForObject("SELECT attempt FROM process_execution_work WHERE process_instance_id=? AND id=?", Int::class.java, process, operation)!!
+        jdbc.update("INSERT INTO process_execution_outbox(id,process_instance_id,work_id,attempt) VALUES (?,?,?,?)", UUID.randomUUID(), process, operation, attempt)
+        return attempt
     }
 
     @Transactional
