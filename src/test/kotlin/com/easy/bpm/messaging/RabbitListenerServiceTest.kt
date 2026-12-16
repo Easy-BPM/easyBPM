@@ -1,6 +1,7 @@
 package com.easy.bpm.messaging
 
 import com.easy.bpm.service.process.ProcessService
+import com.easy.bpm.service.process.ProcessWorkerCallbackService
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.maps.shouldContain
 import io.mockk.*
@@ -8,7 +9,7 @@ import io.mockk.*
 class RabbitListenerServiceTest : FunSpec() {
     init {
     val mockProcessService = mockk<ProcessService>()
-    val rabbitListenerService = RabbitListenerService(mockProcessService)
+    val rabbitListenerService = RabbitListenerService(mockProcessService, mockk<ProcessWorkerCallbackService>(relaxed = true))
 
     beforeEach {
         clearAllMocks()

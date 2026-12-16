@@ -30,7 +30,7 @@ class AgentProcessCallHandler(
     private val invocationExecutor: AgentProcessInvocationExecutor
 ) {
     @Transactional(noRollbackFor = [AgentProcessRuntimeException::class])
-    fun execute(instance: ProcessInstance, node: JsonNode): AgentProcessExecution {
+    fun execute(instance: ProcessInstance, node: JsonNode, applyVariables: Boolean = true, allowRetries: Boolean = true): AgentProcessExecution {
         val nodeId = node.get("id").asText()
         val config = node.get("config")
             ?: throw IllegalArgumentException("AgentProcessCall $nodeId missing 'config'")
@@ -53,7 +53,7 @@ class AgentProcessCallHandler(
 
         val agentDefinitionJson = objectMapper.readTree(definition.definitionJson)
         val outputPayload = try {
-            executeAgentOrPlan(execution.id, definition, agentDefinitionJson, config, inputPayload)
+            executeAgentOrPlan(execution.id, definition, agentDefinitionJson, config, inputPayload, allowRetries)
         } catch (ex: AgentProcessRuntimeException) {
             execution.status = AgentProcessExecutionStatus.FAILED
             execution.completedAt = LocalDateTime.now()
@@ -70,9 +70,11 @@ class AgentProcessCallHandler(
         execution.completedAt = LocalDateTime.now()
         val saved = executionRepository.save(execution)
 
-        upsertVariable(instance.id, "${nodeId}_agentExecutionId", objectMapper.valueToTree(saved.id))
-        upsertVariable(instance.id, "${nodeId}_agentDecision", outputPayload.get("decision"))
-        applyOutputMappings(instance.id, config, outputPayload)
+        if (applyVariables) {
+            upsertVariable(instance.id, "${nodeId}_agentExecutionId", objectMapper.valueToTree(saved.id))
+            upsertVariable(instance.id, "${nodeId}_agentDecision", outputPayload.get("decision"))
+            applyOutputMappings(instance.id, config, outputPayload)
+        }
 
         return saved
     }
@@ -107,12 +109,13 @@ class AgentProcessCallHandler(
         definition: AgentProcessDefinition,
         agentDefinitionJson: JsonNode,
         config: JsonNode,
-        inputPayload: JsonNode
+        inputPayload: JsonNode,
+        allowRetries: Boolean
     ): ObjectNode {
         val providerConfigNode = agentDefinitionJson.get("provider")
         return if (providerConfigNode != null && providerConfigNode.isObject) {
             try {
-                executeProviderBackedAgent(executionId, definition.key, agentDefinitionJson, providerConfigNode, config, inputPayload)
+                executeProviderBackedAgent(executionId, definition.key, agentDefinitionJson, providerConfigNode, config, inputPayload, allowRetries)
             } catch (ex: AgentProcessRuntimeException) {
                 throw ex
             } catch (_: AgentProcessTimeoutException) {
@@ -140,7 +143,8 @@ class AgentProcessCallHandler(
         agentDefinitionJson: JsonNode,
         providerConfigNode: JsonNode,
         invocationConfig: JsonNode,
-        inputPayload: JsonNode
+        inputPayload: JsonNode,
+        allowRetries: Boolean
     ): ObjectNode {
         val providerId = providerConfigNode.get("providerId")?.asText()?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw IllegalArgumentException("Agent process '$agentProcessKey' provider missing providerId")
@@ -171,7 +175,7 @@ class AgentProcessCallHandler(
                     userPrompt = renderedPrompt,
                     systemPrompt = systemPrompt,
                     variables = variables,
-                    tuningParams = extractTuningParams(providerConfigNode.get("tuningParams")),
+                    tuningParams = extractTuningParams(providerConfigNode.get("tuningParams"), allowRetries),
                     providerConfig = providerConfig
                 )
             )
@@ -257,7 +261,7 @@ class AgentProcessCallHandler(
         return rendered
     }
 
-    private fun extractTuningParams(tuningParamsJson: JsonNode?): AITuningParamsDto {
+    private fun extractTuningParams(tuningParamsJson: JsonNode?, allowRetries: Boolean = true): AITuningParamsDto {
         if (tuningParamsJson == null || !tuningParamsJson.isObject) return AITuningParamsDto()
         return AITuningParamsDto(
             temperature = tuningParamsJson.get("temperature")?.asDouble() ?: 0.7,
@@ -265,7 +269,7 @@ class AgentProcessCallHandler(
             maxTokens = tuningParamsJson.get("maxTokens")?.asInt() ?: 2000,
             frequencyPenalty = tuningParamsJson.get("frequencyPenalty")?.asDouble() ?: 0.0,
             presencePenalty = tuningParamsJson.get("presencePenalty")?.asDouble() ?: 0.0,
-            retryCount = tuningParamsJson.get("retryCount")?.asInt() ?: 0,
+            retryCount = if (allowRetries) tuningParamsJson.get("retryCount")?.asInt() ?: 0 else 0,
             backoffMultiplier = tuningParamsJson.get("backoffMultiplier")?.asDouble() ?: 2.0,
             initialDelayMs = tuningParamsJson.get("initialDelayMs")?.asLong() ?: 1000
         )

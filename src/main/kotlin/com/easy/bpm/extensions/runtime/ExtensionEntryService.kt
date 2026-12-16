@@ -8,6 +8,7 @@ import org.springframework.beans.factory.ObjectProvider
 import org.springframework.stereotype.Component
 import org.springframework.transaction.support.TransactionSynchronization
 import org.springframework.transaction.support.TransactionSynchronizationManager
+import java.util.UUID
 
 @Component
 class ExtensionEntryService(private val contract: ExtensionRuntimeContract, private val installed: InstalledExtensionPackages,
@@ -15,6 +16,10 @@ class ExtensionEntryService(private val contract: ExtensionRuntimeContract, priv
     private val recovery: ObjectProvider<ExtensionActionRecoveryService>, private val properties: ExtensionRuntimeProperties,
     private val bindings: ExtensionDefinitionBindings) {
     fun enter(instance: ProcessInstance, node: JsonNode) {
+        enter(instance, node, null, null)
+    }
+
+    fun enter(instance: ProcessInstance, node: JsonNode, token: UUID?, operation: UUID?) {
         val config = node.path("config").path("extensionInvocation")
         if (!properties.enabled) throw ExtensionRuntimeException("RUNTIME_DISABLED")
         var failure: String? = null
@@ -36,7 +41,7 @@ class ExtensionEntryService(private val contract: ExtensionRuntimeContract, priv
             failure = error.code
             mapper.createObjectNode().put("timeoutSeconds", 30)
         }
-        val value = store.create(instance.id, node.path("id").asText(), config, snapshot, fingerprint, failure)
+        val value = store.create(instance.id, node.path("id").asText(), config, snapshot, fingerprint, failure, token, operation)
         if (TransactionSynchronizationManager.isSynchronizationActive()) TransactionSynchronizationManager.registerSynchronization(object : TransactionSynchronization {
             override fun afterCommit() { recovery.ifAvailable { it.dispatch(value.id, value.attempt) } }
         })

@@ -14,7 +14,6 @@ import com.easy.bpm.model.variable.ProcessVariable
 import com.easy.bpm.service.message.MessageEventInboxService
 import com.easy.bpm.service.process.ProcessInstanceTimelineService
 import com.easy.bpm.service.process.ProcessService
-import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.swagger.v3.oas.annotations.media.Content
@@ -176,7 +175,9 @@ class ProcessController(
             requestBody
         }
 
-        return objectMapper.convertValue(variablePayload, object : TypeReference<Map<String, Any?>>() {})
+        // Keep JsonNode values at the HTTP boundary. Converting to Any? would turn JSON
+        // decimals into Double values and silently round process variables before persistence.
+        return variablePayload.fields().asSequence().associate { (name, value) -> name to value }
     }
 
     @GetMapping("/instances")

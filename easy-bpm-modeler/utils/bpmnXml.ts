@@ -92,7 +92,8 @@ export const processDefinitionToBpmnXml = (definition: any): string => {
   for (const node of nodes) {
     const tag = typeToTag(node.type);
     const attached = tag === 'boundaryEvent' && node.attachedTo ? ` attachedToRef="${escapeXml(node.attachedTo)}"` : '';
-    xml += `    <bpmn:${tag} id="${escapeXml(node.id)}" name="${escapeXml(node.name || node.id)}"${attached}>\n`;
+    const defaultFlow = tag === 'inclusiveGateway' && node.defaultFlowId ? ` default="${escapeXml(node.defaultFlowId)}"` : '';
+    xml += `    <bpmn:${tag} id="${escapeXml(node.id)}" name="${escapeXml(node.name || node.id)}"${attached}${defaultFlow}>\n`;
     xml += `      <bpmn:extensionElements>\n`;
     const { preservedExtensionXml, ...nodeData } = node;
     xml += extension('node', nodeData, '        ');
@@ -164,15 +165,19 @@ export const bpmnXmlToProcessDefinition = (xml: string): any => {
 
   const nodes = Array.from(process.children)
     .filter((element) => element.namespaceURI === BPMN_NS && element.localName !== 'sequenceFlow' && element.localName !== 'extensionElements')
-    .map((element) => ({
-      ...(getExtensionJson(element, 'node') || {}),
+    .map((element) => {
+      const nodeExtension = getExtensionJson(element, 'node') || {};
+      return ({
+      ...nodeExtension,
       preservedExtensionXml: preservedExtensions(element, ['node']),
-      id: getExtensionJson(element, 'node')?.id || element.getAttribute('id'),
-      name: getExtensionJson(element, 'node')?.name || element.getAttribute('name') || element.getAttribute('id'),
-      type: getExtensionJson(element, 'node')?.type || tagToType(element.localName),
-      attachedTo: getExtensionJson(element, 'node')?.attachedTo || element.getAttribute('attachedToRef') || undefined,
+      id: nodeExtension.id || element.getAttribute('id'),
+      name: nodeExtension.name || element.getAttribute('name') || element.getAttribute('id'),
+      type: nodeExtension.type || tagToType(element.localName),
+      attachedTo: nodeExtension.attachedTo || element.getAttribute('attachedToRef') || undefined,
+      ...(element.localName === 'inclusiveGateway' ? { defaultFlowId: element.hasAttribute('default') ? element.getAttribute('default') || undefined : undefined } : {}),
       ...(boundsById.get(element.getAttribute('id') || '') || {})
-    }));
+    });
+    });
 
   const flows = Array.from(process.getElementsByTagNameNS(BPMN_NS, 'sequenceFlow')).map((flow) => ({
     id: flow.getAttribute('id') || undefined,

@@ -9,7 +9,8 @@ import java.time.LocalDateTime
 
 @Service
 class MessageSubscriptionService(
-    private val messageSubscriptionRepository: MessageSubscriptionRepository
+    private val messageSubscriptionRepository: MessageSubscriptionRepository,
+    private val jdbc: org.springframework.jdbc.core.JdbcTemplate? = null
 ) {
 
     /**
@@ -21,15 +22,21 @@ class MessageSubscriptionService(
         nodeId: String,
         messageName: String,
         correlationKey: String,
-        timeoutAt: LocalDateTime? = null
+        timeoutAt: LocalDateTime? = null,
+        executionTokenId: java.util.UUID? = null
     ): MessageSubscription {
+        val attempt = if (executionTokenId == null) 1 else (jdbc ?: throw com.easy.bpm.service.process.tokens.TokenLedgerException("TOKEN_RUNTIME_UNAVAILABLE"))
+            .query("SELECT attempt FROM process_execution_work WHERE process_instance_id=? AND execution_token_id=? AND kind='EXECUTE'", { rs, _ -> rs.getInt(1) }, processInstanceId, executionTokenId).singleOrNull()
+            ?: throw com.easy.bpm.service.process.tokens.TokenLedgerException("WORK_NOT_FOUND")
         val subscription = MessageSubscription(
             processInstanceId = processInstanceId,
             nodeId = nodeId,
             messageName = messageName,
             correlationKey = correlationKey,
             status = MessageSubscriptionStatus.AWAITING,
-            timeoutAt = timeoutAt
+            timeoutAt = timeoutAt,
+            executionTokenId = executionTokenId,
+            executionAttempt = attempt
         )
         return messageSubscriptionRepository.save(subscription)
     }

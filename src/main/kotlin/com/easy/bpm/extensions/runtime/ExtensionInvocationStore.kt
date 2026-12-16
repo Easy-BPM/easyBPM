@@ -19,7 +19,8 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
             extensionId = r.getString("extension_id"), extensionVersion = r.getString("extension_version"), actionId = r.getString("action_id"), fingerprint = r.getString("fingerprint"),
             snapshot = precise.readTree(r.getString("snapshot")), attempt = r.getInt("attempt"), state = r.getString("state"), fence = r.getObject("fence", UUID::class.java),
             deadline = r.getTimestamp("deadline")?.toInstant(), result = r.getString("result")?.let(precise::readTree), failureCode = r.getString("failure_code"), active = r.getBoolean("active"), applied = r.getBoolean("applied"),
-            queuedAt = r.getTimestamp("queued_at").toInstant(), createdAt = r.getTimestamp("created_at").toInstant(), updatedAt = r.getTimestamp("updated_at").toInstant())
+            queuedAt = r.getTimestamp("queued_at").toInstant(), createdAt = r.getTimestamp("created_at").toInstant(), updatedAt = r.getTimestamp("updated_at").toInstant(),
+            executionTokenId = r.getObject("execution_token_id", UUID::class.java))
     }
     fun get(id: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE id=?", row, id).firstOrNull()
     fun variableSnapshot(process: Long, names: Set<String>? = null): Map<String, JsonNode> {
@@ -35,26 +36,43 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
         }
     }
     fun lock(id: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE id=? FOR UPDATE", row, id).firstOrNull()
-    fun active(process: Long, node: String): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE process_instance_id=? AND node_id=? AND active=true FOR UPDATE", row, process, node).firstOrNull()
+    fun active(process: Long, node: String): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE process_instance_id=? AND node_id=? AND active=true AND execution_token_id IS NULL FOR UPDATE", row, process, node).firstOrNull()
+    fun active(token: UUID): ExtensionInvocation? = jdbc.query("SELECT * FROM extension_invocation WHERE execution_token_id=? AND active=true FOR UPDATE", row, token).firstOrNull()
     /** Caller owns the process lock/entry transaction before acquiring invocation rows. */
-    fun create(process: Long, node: String, config: JsonNode, snapshot: JsonNode, fingerprint: String, failure: String? = null): ExtensionInvocation {
+    fun create(process: Long, node: String, config: JsonNode, snapshot: JsonNode, fingerprint: String, failure: String? = null, token: UUID? = null, operation: UUID? = null): ExtensionInvocation {
         entityManager.flush()
-        active(process, node)?.let { return it }
-        val id = UUID.randomUUID()
-        jdbc.update("""INSERT INTO extension_invocation(id,process_instance_id,node_id,extension_id,extension_version,action_id,fingerprint,snapshot,attempt,state,failure_code,active,applied,queued_at,created_at,updated_at)
-            VALUES(?,?,?,?,?,?,?,CAST(? AS jsonb),1,?,?,true,false,clock_timestamp(),clock_timestamp(),clock_timestamp())""",
-            id, process, node, config.path("extensionId").asText().take(128), config.path("extensionVersion").asText().take(32), config.path("actionId").asText().take(64), fingerprint, mapper.writeValueAsString(snapshot), if (failure == null) "PENDING" else "FAILED", failure)
+        if (token == null) active(process, node)?.let { return it } else active(token)?.let { return it }
+        val id = operation ?: UUID.randomUUID()
+        jdbc.update("""INSERT INTO extension_invocation(id,process_instance_id,node_id,extension_id,extension_version,action_id,fingerprint,snapshot,attempt,state,failure_code,active,applied,queued_at,created_at,updated_at,execution_token_id)
+            VALUES(?,?,?,?,?,?,?,CAST(? AS jsonb),1,?,?,true,false,clock_timestamp(),clock_timestamp(),clock_timestamp(),?)""",
+            id, process, node, config.path("extensionId").asText().take(128), config.path("extensionVersion").asText().take(32), config.path("actionId").asText().take(64), fingerprint, mapper.writeValueAsString(snapshot), if (failure == null) "PENDING" else "FAILED", failure, token)
         history(id, 1, if (failure == null) "PENDING" else "FAILED", failure)
         return get(id)!!
     }
     @Transactional
     fun claim(id: UUID, attempt: Int): ExtensionInvocation? {
         if (!properties.enabled) return null
+        val observed = jdbc.query("SELECT process_instance_id,execution_token_id FROM extension_invocation WHERE id=?", { r, _ -> r.getLong(1) to r.getObject(2, UUID::class.java) }, id).singleOrNull() ?: return null
+        val token = observed.second
+        if (token != null) {
+            val processState = jdbc.query("SELECT execution_model_version,status FROM process_instance WHERE id=? FOR UPDATE", { r, _ -> r.getInt(1) to r.getString(2) }, observed.first).singleOrNull()
+            if (processState == null || processState.first != 2 || processState.second !in setOf("ACTIVE", "WAITING")) return null
+        }
+        val value = lock(id) ?: return null
+        if (value.executionTokenId != token || value.attempt != attempt || !value.active || value.applied || value.state != "PENDING") return null
         val fence = UUID.randomUUID()
+        if (token != null) {
+            val work = jdbc.query("SELECT attempt,state,execution_token_id FROM process_execution_work WHERE process_instance_id=? AND id=? FOR UPDATE", { r, _ -> listOf(r.getInt(1), r.getString(2), r.getObject(3, UUID::class.java)) }, observed.first, id).singleOrNull()
+            if (work == null || work[0] != attempt || work[1] != "PENDING" || work[2] != token) return null
+            val claimed = jdbc.update("""UPDATE process_execution_work SET state='RUNNING',fence=?,lease_until=clock_timestamp()+(CAST(? AS integer)*INTERVAL '1 second')
+                WHERE process_instance_id=? AND id=? AND execution_token_id=? AND attempt=? AND state='PENDING'""", fence, value.snapshot.path("timeoutSeconds").asInt(30), observed.first, id, token, attempt)
+            if (claimed != 1) return null
+        }
         val result = jdbc.query("""UPDATE extension_invocation i SET state='RUNNING',fence=?,deadline=clock_timestamp() + (CAST(i.snapshot->>'timeoutSeconds' AS integer)*INTERVAL '1 second'),updated_at=clock_timestamp()
             WHERE i.id=? AND i.attempt=? AND i.active=true AND i.applied=false AND i.state='PENDING'
             AND i.queued_at > clock_timestamp() - (? * INTERVAL '1 second')
-            AND EXISTS(SELECT 1 FROM process_instance p WHERE p.id=i.process_instance_id AND p.status IN ('ACTIVE','WAITING') AND p.current_nodes @> jsonb_build_array(i.node_id)) RETURNING i.*""", row, fence, id, attempt, properties.admissionWaitSeconds).firstOrNull()
+            AND EXISTS(SELECT 1 FROM process_instance p WHERE p.id=i.process_instance_id AND p.status IN ('ACTIVE','WAITING') AND (i.execution_token_id IS NOT NULL OR p.current_nodes @> jsonb_build_array(i.node_id))) RETURNING i.*""", row, fence, id, attempt, properties.admissionWaitSeconds).firstOrNull()
+        if (result == null && token != null) jdbc.update("UPDATE process_execution_work SET state='PENDING',fence=NULL,lease_until=NULL WHERE process_instance_id=? AND id=? AND fence=? AND state='RUNNING'", observed.first, id, fence)
         if (result != null) history(id, attempt, "RUNNING", null)
         return result
     }
@@ -76,7 +94,7 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
             ORDER BY updated_at,id LIMIT 100 FOR UPDATE SKIP LOCKED""", row, properties.admissionWaitSeconds)
         rows.forEach { value ->
             val unknown = value.state == "RUNNING"; val code = if (unknown) "OUTCOME_UNKNOWN" else "DISPATCH_TIMEOUT"
-            jdbc.update("UPDATE extension_invocation SET state=?,failure_code=?,fence=NULL,updated_at=clock_timestamp() WHERE id=? AND attempt=? AND state=?", if (unknown) "OUTCOME_UNKNOWN" else "FAILED", code, value.id, value.attempt, value.state)
+            jdbc.update("UPDATE extension_invocation SET state=?,failure_code=?,fence=CASE WHEN execution_token_id IS NULL THEN NULL ELSE fence END,updated_at=clock_timestamp() WHERE id=? AND attempt=? AND state=?", if (unknown) "OUTCOME_UNKNOWN" else "FAILED", code, value.id, value.attempt, value.state)
             history(value.id, value.attempt, if (unknown) "OUTCOME_UNKNOWN" else "FAILED", code)
         }
     }
@@ -91,6 +109,9 @@ class ExtensionInvocationStore(private val jdbc: JdbcTemplate, private val mappe
         jdbc.update("DELETE FROM extension_invocation WHERE process_instance_id=?", process)
     }
     fun retry(value: ExtensionInvocation) {
+        if (value.executionTokenId != null) {
+            jdbc.update("UPDATE process_execution_work SET attempt=attempt+1,state='PENDING',fence=NULL,lease_until=NULL,result=NULL WHERE id=? AND attempt=? AND state='FAILED'", value.id, value.attempt)
+        }
         jdbc.update("UPDATE extension_invocation SET attempt=attempt+1,state='PENDING',fence=NULL,deadline=NULL,result=NULL,failure_code=NULL,applied=false,queued_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=? AND attempt=?", value.id, value.attempt)
         history(value.id, value.attempt + 1, "PENDING", null)
     }

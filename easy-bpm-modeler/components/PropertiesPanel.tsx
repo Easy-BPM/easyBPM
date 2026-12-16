@@ -21,6 +21,7 @@ interface DeployedFormOption {
 interface PropertiesPanelProps {
   selectedNodeUids: string[];
   nodes: BpmnNode[];
+  edges: BpmnEdge[];
   selectedEdge: BpmnEdge | null;
   processVariables: ProcessVariable[];
   processId: string;
@@ -51,6 +52,7 @@ interface PropertiesPanelProps {
 export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   selectedNodeUids,
   nodes,
+  edges,
   selectedEdge,
   processVariables,
   processId,
@@ -77,6 +79,9 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
   const smallInputClassName = "text-xs bg-white text-slate-800 border border-slate-300 rounded px-2 py-1.5 focus:ring-2 focus:ring-blue-500 focus:border-blue-400 focus:outline-none placeholder-slate-400 disabled:opacity-50 disabled:bg-slate-50 transition-colors";
 
   const selectedNode = nodes.find(n => n.uid === selectedNodeUids[0]);
+  const inclusiveOutgoingEdges = selectedNode?.type === 'inclusive-gateway' ? edges.filter(edge => edge.source === selectedNode.uid) : [];
+  const selectedEdgeSource = selectedEdge ? nodes.find(node => node.uid === selectedEdge.source) : undefined;
+  const selectedEdgeIsDefault = Boolean(selectedEdge && selectedEdgeSource?.data.defaultFlowId === selectedEdge.id);
   const [localNodeId, setLocalNodeId] = useState(selectedNode?.id || '');
   const [processIdError, setProcessIdError] = useState<string | null>(null);
   const [formKeyError, setFormKeyError] = useState<string | null>(null);
@@ -704,8 +709,8 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
         <div className="p-4 space-y-5">
           <div className="space-y-2">
             <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Condition Expression</label>
-            <input type="text" value={selectedEdge.condition || ''} onChange={(e) => onUpdateEdge(selectedEdge.id, { condition: e.target.value })} placeholder="${orderTotal} > 100" className={`${inputClassName} font-mono`} />
-            <p className="text-[11px] text-slate-400 leading-tight">Use variables defined in the Global Process Data.</p>
+            <input type="text" value={selectedEdge.condition || ''} disabled={selectedEdgeIsDefault} onChange={(e) => onUpdateEdge(selectedEdge.id, { condition: e.target.value })} placeholder="${orderTotal} > 100" className={`${inputClassName} font-mono disabled:cursor-not-allowed disabled:bg-slate-100`} />
+            {selectedEdgeIsDefault ? <div className="space-y-2"><p className="text-[11px] text-orange-700 leading-tight">The inclusive gateway default route is used only when no other condition matches; it cannot have a condition.</p>{selectedEdge.condition?.trim() && <button type="button" onClick={() => onUpdateEdge(selectedEdge.id, { condition: '' })} className="text-xs font-semibold text-orange-800 underline">Remove imported condition from default flow</button>}</div> : <p className="text-[11px] text-slate-400 leading-tight">Use variables defined in the Global Process Data.</p>}
           </div>
           <div className="space-y-2 border-t border-slate-100 pt-4">
             <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-wider">Manual route</label>
@@ -865,6 +870,30 @@ export const PropertiesPanel: React.FC<PropertiesPanelProps> = ({
           <div><label className="block text-[10px] text-slate-400 mb-1 font-bold">LABEL</label><input type="text" value={selectedNode.data.label} onChange={e => onUpdateNode(selectedNode.uid, { label: e.target.value })} className={inputClassName} placeholder="Task Label" /></div>
           <div><label className="block text-[10px] text-slate-400 mb-1 font-bold">DESCRIPTION</label><textarea value={selectedNode.data.description || ''} onChange={e => onUpdateNode(selectedNode.uid, { description: e.target.value })} className={`${inputClassName} h-20 resize-none`} placeholder="Describe this step..." /></div>
         </div>
+        {selectedNode.type === 'inclusive-gateway' && (
+          <div className="border-t border-slate-100 pt-6 space-y-3">
+            <label htmlFor="inclusive-default-flow" className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">Inclusive Gateway Routing</label>
+            <label htmlFor="inclusive-default-flow" className="block text-[10px] text-slate-400 font-bold">DEFAULT OUTGOING FLOW</label>
+            <select
+              id="inclusive-default-flow"
+              value={selectedNode.data.defaultFlowId || ''}
+              onChange={event => {
+                const defaultFlowId = event.target.value || undefined;
+                onUpdateNode(selectedNode.uid, { defaultFlowId });
+                const defaultEdge = inclusiveOutgoingEdges.find(edge => edge.id === defaultFlowId);
+                if (defaultEdge?.condition?.trim()) onUpdateEdge(defaultEdge.id, { condition: '' });
+              }}
+              className={inputClassName}
+            >
+              <option value="">No default flow</option>
+              {inclusiveOutgoingEdges.map(edge => {
+                const target = nodes.find(node => node.uid === edge.target);
+                return <option key={edge.id} value={edge.id}>{target?.data.label || target?.id || 'Flow'} · {edge.id}</option>;
+              })}
+            </select>
+            <p className="text-[11px] leading-tight text-slate-500">All matching conditional flows and unconditional flows are selected. The default flow is used only when none match. It is stored by sequence-flow ID.</p>
+          </div>
+        )}
         {selectedNode.type === 'pool' && (
           <div className="border-t border-slate-100 pt-6 space-y-4">
             <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider">Pool Layout</label>

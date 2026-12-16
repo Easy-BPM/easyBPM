@@ -22,7 +22,7 @@ object ParseXMLToJsonFormat {
         val processName = processNode.getAttribute("name")
 
         val nodes = mutableListOf<MutableMap<String, Any>>()
-        val flows = mutableListOf<Map<String, String>>()
+        val flows = mutableListOf<MutableMap<String, String>>()
 
         // Extensão auxiliar para iterar NodeList
         fun NodeList.forEachElement(action: (Element) -> Unit) {
@@ -89,13 +89,15 @@ object ParseXMLToJsonFormat {
 
         gatewayTypes.forEach { (tag, type) ->
             doc.getElementsByTagName(tag).forEachElement { el ->
-                nodes.add(
-                    mutableMapOf(
-                        "id" to el.getAttribute("id"),
-                        "type" to type,
-                        "next" to mutableListOf<String>()
-                    )
+                val gateway = mutableMapOf<String, Any>(
+                    "id" to el.getAttribute("id"),
+                    "type" to type,
+                    "next" to mutableListOf<String>()
                 )
+                if (type == "InclusiveGateway" && el.hasAttribute("default")) {
+                    gateway["defaultFlowId"] = el.getAttribute("default")
+                }
+                nodes.add(gateway)
             }
         }
 
@@ -103,7 +105,17 @@ object ParseXMLToJsonFormat {
         doc.getElementsByTagName("bpmn:sequenceFlow").forEachElement { el ->
             val from = el.getAttribute("sourceRef")
             val to = el.getAttribute("targetRef")
-            flows.add(mapOf("from" to from, "to" to to))
+            flows.add(mutableMapOf("id" to el.getAttribute("id"), "from" to from, "to" to to).apply {
+                el.getElementsByTagName("bpmn:conditionExpression").item(0)?.textContent?.takeIf { it.isNotBlank() }?.let { put("condition", it) }
+            })
+        }
+
+        nodes.filter { it["type"] == "InclusiveGateway" && it.containsKey("defaultFlowId") }.forEach { gateway ->
+            val gatewayId = gateway["id"] as String
+            val defaultId = gateway["defaultFlowId"] as String
+            require(defaultId.isNotBlank() && flows.count { it["id"] == defaultId && it["from"] == gatewayId } == 1) {
+                "Inclusive gateway $gatewayId default must reference exactly one outgoing sequence flow"
+            }
         }
 
         // Atualiza as conexões ("next") de cada nó com base nos flows

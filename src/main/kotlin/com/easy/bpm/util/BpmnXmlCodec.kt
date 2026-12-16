@@ -53,6 +53,7 @@ object BpmnXmlCodec {
         process.childElements().filter { it.namespaceURI == BPMN_NS && it.localName == "sequenceFlow" }.forEach { element ->
             flows.add(elementToFlow(element, objectMapper))
         }
+        validateInclusiveDefaults(nodes, flows)
         result.set<ArrayNode>("flows", flows)
         hydrateNext(nodes, flows)
         return result
@@ -64,6 +65,12 @@ object BpmnXmlCodec {
         if (!node.hasNonNull("id")) node.put("id", element.getAttribute("id"))
         if (!node.hasNonNull("name")) node.put("name", element.getAttribute("name").ifBlank { element.getAttribute("id") })
         if (!node.hasNonNull("type")) node.put("type", localNameToType(element.localName))
+        if (element.localName == "inclusiveGateway") {
+            // The BPMN attribute is authoritative. Do not silently activate a
+            // vendor-extension value when a native default reference is absent.
+            node.remove("defaultFlowId")
+            if (element.hasAttribute("default")) node.put("defaultFlowId", element.getAttribute("default"))
+        }
         if (element.hasAttribute("attachedToRef") && !node.hasNonNull("attachedTo")) node.put("attachedTo", element.getAttribute("attachedToRef"))
         boundsByElement[element.getAttribute("id")]?.let { bounds ->
             val position = objectMapper.createObjectNode()
@@ -95,6 +102,19 @@ object BpmnXmlCodec {
             val target = flow.get("to")?.asText() ?: return@forEach
             val next = (byId[source] as? ObjectNode)?.withArray("next") ?: return@forEach
             next.add(target)
+        }
+    }
+
+    private fun validateInclusiveDefaults(nodes: ArrayNode, flows: ArrayNode) {
+        val outgoingById = flows.groupBy { it.path("from").asText() }
+        nodes.filter { it.path("type").asText() == "InclusiveGateway" && it.has("defaultFlowId") }.forEach { gateway ->
+            val gatewayId = gateway.path("id").asText()
+            val defaultId = gateway.path("defaultFlowId").asText()
+            require(defaultId.isNotBlank()) { "Inclusive gateway $gatewayId has a blank default sequence-flow reference" }
+            val matches = outgoingById[gatewayId].orEmpty().filter { it.path("id").asText() == defaultId }
+            require(matches.size == 1) {
+                "Inclusive gateway $gatewayId default must reference exactly one outgoing sequence flow"
+            }
         }
     }
 

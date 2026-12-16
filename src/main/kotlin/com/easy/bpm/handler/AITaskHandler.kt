@@ -59,7 +59,9 @@ class AITaskHandler(
     fun executeAITask(
         instanceId: Long,
         node: JsonNode,
-        inputVariables: Map<String, Any?>
+        inputVariables: Map<String, Any?>,
+        allowRetries: Boolean = true,
+        recordIncident: Boolean = true
     ): Map<String, Any?> {
         val nodeId = node.get("id").asText()
 
@@ -110,7 +112,7 @@ class AITaskHandler(
             logger.debug("Substituted prompt (credentials masked): {}", maskCredentials(substitutedPrompt))
 
             // Build tuning parameters
-            val tuningParams = extractTuningParams(tuningParamsJson)
+            val tuningParams = extractTuningParams(tuningParamsJson).let { if (allowRetries) it else it.copy(retryCount = 0) }
 
             // Build provider configuration
             val providerConfig = com.easy.bpm.ai.dto.AIProviderConfigDto(
@@ -167,7 +169,7 @@ class AITaskHandler(
             return mapOf(outputVariable to responseText)
 
         } catch (ex: AITaskExecutionException) {
-            incidentService.createIncident(
+            if (recordIncident) incidentService.createIncident(
                 processInstanceId = instanceId,
                 nodeId = nodeId,
                 source = IncidentSource.AI_TASK,
@@ -182,7 +184,7 @@ class AITaskHandler(
             )
             throw ex
         } catch (ex: Exception) {
-            incidentService.createIncident(
+            if (recordIncident) incidentService.createIncident(
                 processInstanceId = instanceId,
                 nodeId = nodeId,
                 source = IncidentSource.AI_TASK,

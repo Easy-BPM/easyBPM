@@ -7,6 +7,10 @@ data class ExecutionFlow(val id: String, val source: String, val target: String)
 
 internal fun validTokenIdentifier(value: String): Boolean {
     if (value.isBlank() || value.length > 255) return false
+    return validPostgresText(value)
+}
+
+internal fun validPostgresText(value: String): Boolean {
     var index = 0
     while (index < value.length) {
         val char = value[index]

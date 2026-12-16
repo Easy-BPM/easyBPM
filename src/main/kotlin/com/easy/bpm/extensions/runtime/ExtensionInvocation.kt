@@ -28,7 +28,9 @@ class ExtensionInvocation(
     val applied: Boolean = false,
     val queuedAt: Instant = Instant.now(),
     val createdAt: Instant = Instant.now(),
-    val updatedAt: Instant = Instant.now()
+    val updatedAt: Instant = Instant.now(),
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "execution_token_id") val executionTokenId: UUID? = null
 )
 
 @Entity @Table(name = "extension_invocation_attempt")

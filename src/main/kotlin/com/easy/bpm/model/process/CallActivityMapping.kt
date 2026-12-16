@@ -89,7 +89,10 @@ data class CallActivityMapping(
      * Updated when variable mappings are applied or status changes.
      */
     @Column(name = "updated_at", nullable = false, columnDefinition = "TIMESTAMP")
-    var updatedAt: LocalDateTime = LocalDateTime.now()
+    var updatedAt: LocalDateTime = LocalDateTime.now(),
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "parent_execution_token_id")
+    val parentExecutionTokenId: java.util.UUID? = null
 ) {
     /**
      * Helper method to parse input mappings as JSON for variable processing.

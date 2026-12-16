@@ -43,6 +43,10 @@ logging:
     org.hibernate.SQL: DEBUG
 
 easybpm:
+  occurrences:
+    admission-enabled: false
+    # Integration tests drive occurrence pollers explicitly and Testcontainers owns DB lifecycle.
+    initial-delay-ms: 86400000
   sla:
     # Clock-controlled SLA tests invoke poll/process explicitly, without background races.
     initial-delay-ms: 86400000

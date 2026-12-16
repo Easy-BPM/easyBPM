@@ -17,6 +17,8 @@ spring:
         dialect: org.hibernate.dialect.PostgreSQLDialect
 
   rabbitmq:
+    publisher-confirm-type: correlated
+    publisher-returns: true
     host: ${EASY_BPM_SERVER_RABBITMQ_HOST:localhost}
     port: ${EASY_BPM_SERVER_RABBITMQ_PORT:5672}
     username: ${EASY_BPM_SERVER_RABBITMQ_USERNAME:easybpm}
@@ -68,6 +70,12 @@ springdoc:
     tags-sorter: alpha
 
 easybpm:
+  occurrences:
+    admission-enabled: ${EASYBPM_OCCURRENCES_ADMISSION_ENABLED:false}
+    initial-delay-ms: ${EASYBPM_OCCURRENCES_INITIAL_DELAY_MS:10000}
+    execution-scan-ms: ${EASYBPM_OCCURRENCES_EXECUTION_SCAN_MS:250}
+    join-scan-ms: ${EASYBPM_OCCURRENCES_JOIN_SCAN_MS:250}
+    child-return-scan-ms: ${EASYBPM_OCCURRENCES_CHILD_RETURN_SCAN_MS:1000}
   authentication:
     provider: ${EASYBPM_AUTHENTICATION_PROVIDER:local}
     user-provisioning:

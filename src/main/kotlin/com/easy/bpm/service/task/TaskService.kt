@@ -58,7 +58,8 @@ class TaskService(
     private val failureHandler: ProcessFailureHandler,
     private val historicVariableArchiver: HistoricVariableArchiver,
     private val executionEngine: com.easy.bpm.service.process.ProcessExecutionEngine,
-    private val slaService: TaskSlaService? = null
+    private val slaService: TaskSlaService? = null,
+    private val occurrenceCompletion: com.easy.bpm.service.process.tokens.OccurrenceTaskCompletion? = null
 ) {
 
     private val taskSortableFields = setOf(
@@ -85,6 +86,21 @@ class TaskService(
     @Transactional(dontRollbackOn = [TaskCompletionIncidentException::class])
     fun completeTask(taskId: Long, assignee: String, groups: Set<String>, variables: Map<String, Any?>) {
         val startTime = System.currentTimeMillis()
+
+        if (occurrenceCompletion?.tryComplete(taskId, assignee, variables,
+                authorize = { task -> authorizeTaskInteraction(task, assignee, groups) },
+                apply = { task, instance, node ->
+                    if (task.assignee != null && task.assignee != assignee) throw IllegalStateException("Task is assigned to another user")
+                    if (task.assignee == null) task.assignee = assignee
+                    persistTaskVariables(task, variables)
+                    syncNoFormTaskVariablesToProcess(task, instance, variables)
+                    applyTaskOutputs(task, node, instance)
+                },
+                finish = { task -> completeTaskEntity(task, assignee) }) == true) {
+            metricsService.recordTaskCompleted()
+            metricsService.recordTaskExecution(System.currentTimeMillis() - startTime)
+            return
+        }
 
         val task = getActiveTaskForUpdate(taskId)
         authorizeTaskInteraction(task, assignee, groups)

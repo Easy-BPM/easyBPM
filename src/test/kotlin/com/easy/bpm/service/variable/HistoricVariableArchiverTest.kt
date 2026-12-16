@@ -3,13 +3,9 @@ package com.easy.bpm.service.variable
 import com.easy.bpm.model.process.ProcessDefinition
 import com.easy.bpm.model.process.ProcessInstance
 import com.easy.bpm.model.task.Task
-import com.easy.bpm.model.variable.HistoricProcessVariable
 import com.easy.bpm.model.variable.HistoricTaskVariable
-import com.easy.bpm.model.variable.ProcessVariable
 import com.easy.bpm.model.variable.TaskVariable
-import com.easy.bpm.repository.variable.HistoricProcessVariableRepository
 import com.easy.bpm.repository.variable.HistoricTaskVariableRepository
-import com.easy.bpm.repository.variable.ProcessVariableRepository
 import com.easy.bpm.repository.variable.TaskVariableRepository
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.easy.bpm.enum.ProcessStatus
@@ -18,49 +14,33 @@ import io.kotest.matchers.shouldBe
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import jakarta.persistence.EntityManager
+import org.springframework.jdbc.core.JdbcTemplate
 
 class HistoricVariableArchiverTest : FunSpec() {
     init {
-        val processVariableRepository = mockk<ProcessVariableRepository>()
         val taskVariableRepository = mockk<TaskVariableRepository>()
-        val historicProcessVariableRepository = mockk<HistoricProcessVariableRepository>()
         val historicTaskVariableRepository = mockk<HistoricTaskVariableRepository>()
+        val jdbc = mockk<JdbcTemplate>(relaxed = true)
+        val entityManager = mockk<EntityManager>(relaxed = true)
         val archiver = HistoricVariableArchiver(
-            processVariableRepository,
             taskVariableRepository,
-            historicProcessVariableRepository,
-            historicTaskVariableRepository
+            historicTaskVariableRepository,
+            jdbc,
+            entityManager
         )
         val objectMapper = ObjectMapper()
 
         test("should archive process variables before deleting process runtime rows") {
-            val processVariable = ProcessVariable(
-                id = 11,
-                processInstanceId = 100,
-                name = "approved",
-                value = objectMapper.valueToTree(true)
-            )
-
-            every { processVariableRepository.findByProcessInstanceId(100) } returns listOf(processVariable)
-            every { historicProcessVariableRepository.findByProcessInstanceId(100) } returns emptyList()
-            every { historicProcessVariableRepository.deleteByProcessInstanceId(100) } returns 0
-            every { historicProcessVariableRepository.flush() } returns Unit
-            every { historicProcessVariableRepository.saveAll(any<Iterable<HistoricProcessVariable>>()) } answers {
-                firstArg<Iterable<HistoricProcessVariable>>().toList()
-            }
-            every { processVariableRepository.deleteByProcessInstanceId(100) } returns 1
+            every { jdbc.queryForObject(any<String>(), Long::class.java, 100L) } returns 1L
 
             val counts = archiver.archiveProcessInstanceVariables(100)
 
             counts.processVariables shouldBe 1
             counts.taskVariables shouldBe 0
-            verify {
-                historicProcessVariableRepository.saveAll(match<Iterable<HistoricProcessVariable>> {
-                    val archived = it.single()
-                    archived.id == 11L && archived.processInstanceId == 100L
-                })
-                processVariableRepository.deleteByProcessInstanceId(100)
-            }
+            verify { jdbc.update(match<String> { it.contains("INSERT INTO historic_process_variable") && it.contains("SELECT id,process_instance_id,name,value FROM process_variable") }, 100L) }
+            verify { jdbc.update("DELETE FROM process_variable WHERE process_instance_id=?", 100L) }
+            verify { entityManager.flush() }
         }
 
         test("should archive a completed task and remove only that task runtime variables") {
@@ -95,21 +75,12 @@ class HistoricVariableArchiverTest : FunSpec() {
             }
         }
 
-        listOf(false, true).forEach { hasBusiness ->
-            test("purges internal counters from runtime and history while retaining business data: $hasBusiness") {
-                val runtime = mockk<ProcessVariableRepository>(relaxed = true)
-                val historic = mockk<HistoricProcessVariableRepository>(relaxed = true)
-                val service = HistoricVariableArchiver(runtime, mockk(relaxed = true), historic, mockk(relaxed = true))
-                val counter = ProcessVariable(id = 81, processInstanceId = 900, name = "__pg_join_arrivals", value = objectMapper.valueToTree(0))
-                val business = ProcessVariable(id = 82, processInstanceId = 900, name = "amount", value = objectMapper.valueToTree(0))
-                every { runtime.findByProcessInstanceId(900) } returns if (hasBusiness) listOf(counter, business) else listOf(counter)
-                every { historic.findByProcessInstanceId(900) } returns listOf(HistoricProcessVariable(id = 80, processInstanceId = 900, name = "__pg_old_join_arrivals", value = objectMapper.valueToTree(0)))
-                service.archiveProcessInstanceVariables(900)
-                verify { runtime.deleteByProcessInstanceId(900); historic.deleteByProcessInstanceId(900) }
-                verify(exactly = 0) { historic.saveAll(match<Iterable<HistoricProcessVariable>> { rows -> rows.any { it.name.startsWith("__pg_") } }) }
-                if (hasBusiness) verify { historic.saveAll(match<Iterable<HistoricProcessVariable>> { rows -> rows.single().name == "amount" && rows.single().value.asInt() == 0 }) }
-                else verify(exactly = 0) { historic.saveAll(any<Iterable<HistoricProcessVariable>>()) }
-            }
+        test("replaces same-name history and purges internal counters without parsing JSON values") {
+            every { jdbc.queryForObject(any<String>(), Long::class.java, 900L) } returns 2L
+            archiver.archiveProcessInstanceVariables(900)
+            verify { jdbc.update(match<String> { it.contains("DELETE FROM historic_process_variable") && it.contains("__pg_.+_arrivals") }, 900L) }
+            verify { jdbc.update(match<String> { it.contains("INSERT INTO historic_process_variable") && it.contains("name !~") }, 900L) }
+            verify { jdbc.update("DELETE FROM process_variable WHERE process_instance_id=?", 900L) }
         }
     }
 }

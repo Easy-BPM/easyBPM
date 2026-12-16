@@ -37,6 +37,13 @@ data class MessageSubscription(
 
         val createdAt: LocalDateTime = LocalDateTime.now(),
 
-        var receivedAt: LocalDateTime? = null
+        var receivedAt: LocalDateTime? = null,
+        @get:com.fasterxml.jackson.annotation.JsonIgnore
+        @Column(name = "execution_token_id")
+        val executionTokenId: java.util.UUID? = null,
+        @get:com.fasterxml.jackson.annotation.JsonIgnore
+        @field:org.hibernate.annotations.ColumnDefault("1")
+        @Column(name = "execution_attempt", nullable = false)
+        val executionAttempt: Int = 1
 )
 

@@ -7,6 +7,10 @@ import com.easy.bpm.model.process.ProcessInstance
 import com.easy.bpm.service.metrics.MetricsService
 import com.easy.bpm.service.process.handler.ProcessWorkerCallbackHandler
 import com.easy.bpm.service.process.handler.WorkerCallbackResult
+import com.easy.bpm.repository.process.ProcessInstanceRepository
+import com.easy.bpm.service.process.tokens.OccurrenceFailureService
+import com.easy.bpm.service.process.tokens.OccurrenceRoutingCoordinator
+import org.springframework.jdbc.core.JdbcTemplate
 import com.fasterxml.jackson.databind.ObjectMapper
 import io.kotest.core.spec.style.FunSpec
 import io.mockk.every
@@ -25,7 +29,14 @@ class ProcessWorkerCallbackServiceTest : FunSpec() {
             metricsService,
             navigator,
             executionEngine,
-            workerCallbackHandler
+            workerCallbackHandler,
+            mockk<ProcessInstanceRepository>(relaxed = true),
+            mockk<JdbcTemplate>(relaxed = true),
+            mockk<OccurrenceRoutingCoordinator>(relaxed = true),
+            mockk<OccurrenceFailureService>(relaxed = true),
+            ObjectMapper(),
+            mockk<ServiceTaskOutputMapper>(relaxed = true),
+            mockk<ProcessVariableManager>(relaxed = true)
         )
         val objectMapper = ObjectMapper()
 

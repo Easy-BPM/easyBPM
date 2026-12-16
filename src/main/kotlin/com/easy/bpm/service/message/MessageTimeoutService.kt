@@ -15,7 +15,8 @@ import java.time.LocalDateTime
 class MessageTimeoutService(
     private val messageSubscriptionRepository: MessageSubscriptionRepository,
     private val processInstanceRepository: ProcessInstanceRepository,
-    private val processService: ProcessService
+    private val processService: ProcessService,
+    private val occurrenceTimeouts: com.easy.bpm.service.process.tokens.OccurrenceTimerTimeouts? = null
 ) {
     private val logger = LoggerFactory.getLogger(MessageTimeoutService::class.java)
 
@@ -68,6 +69,7 @@ class MessageTimeoutService(
      */
     @Transactional
     fun handleSubscriptionTimeout(subscriptionId: Long): Boolean {
+        occurrenceTimeouts?.tryTimeout(subscriptionId)?.let { return it }
         val subscription = messageSubscriptionRepository.findByIdForUpdate(subscriptionId) ?: return false
         if (subscription.status != MessageSubscriptionStatus.AWAITING) {
             return false

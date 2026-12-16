@@ -63,7 +63,8 @@ class CodeTaskHandler(
     methodName: String,
     inputMappings: Map<String, String>,
     outputMappings: Map<String, String>,
-    inputVariables: Map<String, Any?>
+    inputVariables: Map<String, Any?>,
+    recordIncident: Boolean = true
   ): Map<String, Any?> {
     val startTime = System.currentTimeMillis()
 
@@ -140,7 +141,7 @@ class CodeTaskHandler(
         errorMessage = ex.message
       )
 
-      incidentService.createIncident(
+      if (recordIncident) incidentService.createIncident(
         processInstanceId = instanceId,
         nodeId = nodeId,
         source = IncidentSource.CODE_TASK,
@@ -169,7 +170,7 @@ class CodeTaskHandler(
         errorMessage = "Unexpected error: ${ex.message}"
       )
 
-      incidentService.createIncident(
+      if (recordIncident) incidentService.createIncident(
         processInstanceId = instanceId,
         nodeId = nodeId,
         source = IncidentSource.CODE_TASK,

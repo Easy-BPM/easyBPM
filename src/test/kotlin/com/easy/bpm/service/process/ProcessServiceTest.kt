@@ -176,7 +176,14 @@ class ProcessServiceTest : FunSpec() {
         mockMetricsService,
         navigator,
         executionEngine,
-        workerCallbackHandler
+        workerCallbackHandler,
+        mockProcessInstanceRepository,
+        mockk<org.springframework.jdbc.core.JdbcTemplate>(relaxed = true),
+        mockk<com.easy.bpm.service.process.tokens.OccurrenceRoutingCoordinator>(relaxed = true),
+        mockk<com.easy.bpm.service.process.tokens.OccurrenceFailureService>(relaxed = true),
+        mockObjectMapper,
+        serviceTaskOutputMapper,
+        variableManager
     )
     val messageRuntimeService: ProcessMessageRuntimeService = ProcessMessageRuntimeService(
         mockProcessInstanceRepository,
