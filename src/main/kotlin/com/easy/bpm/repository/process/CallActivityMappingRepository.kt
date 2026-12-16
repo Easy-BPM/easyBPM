@@ -30,6 +30,8 @@ interface CallActivityMappingRepository : JpaRepository<CallActivityMapping, Lon
      */
     fun findByParentInstanceIdAndCallActivityNodeId(parentInstanceId: Long, callActivityNodeId: String): CallActivityMapping?
 
+    fun findByParentInstanceIdAndParentExecutionTokenId(parentInstanceId: Long, parentExecutionTokenId: java.util.UUID): CallActivityMapping?
+
     /**
      * Find all child instances for a parent instance.
      * Used for breadcrumb navigation in Admin UI.

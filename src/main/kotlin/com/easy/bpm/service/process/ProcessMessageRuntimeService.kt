@@ -21,7 +21,8 @@ class ProcessMessageRuntimeService(
     private val messageReceivedHandler: ProcessMessageReceivedHandler,
     private val messageStartResolver: ProcessMessageStartResolver,
     private val timelineService: ProcessInstanceTimelineService,
-    private val instanceStarter: ProcessInstanceStarter
+    private val instanceStarter: ProcessInstanceStarter,
+    private val occurrenceMessages: com.easy.bpm.service.process.tokens.OccurrenceMessageDelivery? = null
 ) {
     companion object {
         private val logger = LoggerFactory.getLogger(ProcessMessageRuntimeService::class.java)
@@ -33,6 +34,7 @@ class ProcessMessageRuntimeService(
         correlationKey: String,
         variables: Map<String, Any>? = null
     ) {
+        if (occurrenceMessages?.tryReceive(messageName, correlationKey, variables) == true) return
         val result = messageReceivedHandler.handleReceived(messageName, correlationKey, variables)
         if (!result.subscriptionFound) {
             val startedInstance = startProcessInstanceFromMessageStart(messageName, correlationKey, variables)

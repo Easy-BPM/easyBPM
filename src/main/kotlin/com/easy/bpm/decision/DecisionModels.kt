@@ -26,12 +26,14 @@ data class DecisionDefinition(
     @Column(nullable = false) val createdAt: Instant = Instant.now()
 )
 
-@Entity @Table(name = "decision_task_pin", uniqueConstraints = [UniqueConstraint(columnNames = ["instance_id", "node_id"])])
+@Entity @Table(name = "decision_task_pin")
 data class DecisionTaskPin(
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) val id: Long = 0,
     @Column(name = "instance_id", nullable = false) val instanceId: Long = 0,
     @Column(name = "node_id", nullable = false) val nodeId: String = "",
-    @Column(name = "definition_id", nullable = false) val definitionId: Long = 0
+    @Column(name = "definition_id", nullable = false) val definitionId: Long = 0,
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "execution_token_id") val executionTokenId: java.util.UUID? = null
 )
 
 @Entity @Table(name = "decision_test_case")

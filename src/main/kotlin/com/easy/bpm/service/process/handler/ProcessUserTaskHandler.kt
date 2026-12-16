@@ -20,16 +20,18 @@ class ProcessUserTaskHandler(
     private val metricsService: MetricsService,
     private val variableManager: ProcessVariableManager,
     private val timelineService: ProcessInstanceTimelineService,
-    private val slaService: com.easy.bpm.service.task.TaskSlaService? = null
+    private val slaService: com.easy.bpm.service.task.TaskSlaService? = null,
+    private val notifications: com.easy.bpm.service.process.tokens.OccurrenceNotifications? = null
 ) {
-    fun handleUserTask(instance: ProcessInstance, node: JsonNode) {
+    fun handleUserTask(instance: ProcessInstance, node: JsonNode, tokenId: java.util.UUID? = null, operationId: java.util.UUID? = null) {
         val form = resolveUserTaskForm(node)
         val task = taskRepository.save(
             Task(
                 processInstanceId = instance.id,
                 title = node.get("name").asText(),
                 nodeId = node.get("id").asText(),
-                formId = form?.id
+                formId = form?.id,
+                executionTokenId = tokenId
             )
         )
 
@@ -38,7 +40,10 @@ class ProcessUserTaskHandler(
             throw ex
         }
         metricsService.recordTaskCreated(task.nodeId)
-        timelineService.record(
+        if (tokenId != null) {
+            timelineService.recordOccurrence(instance.id, task.nodeId, ProcessInstanceEventType.TASK_CREATED,
+                "Task created.", tokenId, requireNotNull(operationId), task.id)
+        } else timelineService.record(
             processInstanceId = instance.id,
             nodeId = task.nodeId,
             eventType = ProcessInstanceEventType.TASK_CREATED,
@@ -46,7 +51,7 @@ class ProcessUserTaskHandler(
             details = "taskId=${task.id}"
         )
 
-        try {
+        if (tokenId == null) try {
             rabbitPublisher.publishTaskCreated(
                 mapOf(
                     "taskId" to task.id,
@@ -59,6 +64,10 @@ class ProcessUserTaskHandler(
             )
         } catch (_: Exception) {
         }
+
+        if (tokenId != null) requireNotNull(notifications).enqueue(instance.id, tokenId, requireNotNull(operationId), "TASK_CREATED",
+            mapOf("taskId" to task.id, "processInstanceId" to instance.id, "nodeId" to task.nodeId, "title" to task.title,
+                "formDbId" to task.formId, "formId" to form?.formId))
 
         variableManager.applyTaskInputs(task, node, instance)
     }

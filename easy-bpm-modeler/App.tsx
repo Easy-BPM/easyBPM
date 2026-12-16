@@ -27,6 +27,7 @@ import { BpmnNode, BpmnEdge, ProcessVariable, NodeType, AppView, ValidationIssue
 import { generateId, snapToGrid } from './utils/geometry';
 import { validateSla } from './utils/sla';
 import { validateId } from './utils/validation';
+import { validateInclusiveGatewayRouting } from './utils/inclusiveGatewayValidation';
 import { Toaster, toast } from 'sonner';
 import { AgentProcessDefinitionSummary, AvailableCredential, isAuthRequiredError, processService, fetchWithAuth } from './services/processService';
 import { formService } from './services/formService';
@@ -376,6 +377,7 @@ const App: React.FC = () => {
     const adjacency = new Map<string, string[]>();
     const duplicateEdgeKeys = new Set<string>();
     const seenEdgeKeys = new Set<string>();
+    const seenEdgeIds = new Set<string>();
 
     nodes.forEach(node => {
       incomingByUid.set(node.uid, 0);
@@ -384,6 +386,9 @@ const App: React.FC = () => {
     });
 
     edges.forEach(edge => {
+      if (!edge.id.trim()) addIssue('error', 'Sequence flow ID cannot be blank.', { edgeId: edge.id });
+      else if (seenEdgeIds.has(edge.id)) addIssue('error', `Duplicate sequence flow ID ${edge.id}.`, { edgeId: edge.id });
+      seenEdgeIds.add(edge.id);
       const edgeKey = `${edge.source}->${edge.target}`;
       if (seenEdgeKeys.has(edgeKey)) duplicateEdgeKeys.add(edgeKey);
       seenEdgeKeys.add(edgeKey);
@@ -498,6 +503,16 @@ const App: React.FC = () => {
         if (hasConditionalFlow) {
           addIssue('warning', `Parallel gateway ${node.id} has conditional flow(s); parallel branches should typically be unconditional.`, { nodeUid: node.uid, nodeId: node.id });
         }
+      }
+
+      if (node.type === 'inclusive-gateway') {
+        if (incoming < 1 || outgoing < 1) {
+          addIssue('error', `Inclusive gateway ${node.id} must have at least one incoming and one outgoing flow.`, { nodeUid: node.uid, nodeId: node.id });
+        }
+        const outgoingEdges = edges.filter(edge => edge.source === node.uid);
+        validateInclusiveGatewayRouting(node.id, node.data.defaultFlowId, outgoingEdges).forEach(issue => {
+          addIssue('error', issue.message, { edgeId: issue.flowId, nodeUid: node.uid, nodeId: node.id });
+        });
       }
 
       if (BOUNDARY_TYPES.includes(node.type)) {
@@ -616,7 +631,7 @@ const App: React.FC = () => {
       width = 640; height = 260;
     } else if (type === 'documentation') {
       width = 180; height = 100;
-    } else if (['start', 'end', 'gateway', 'parallel-gateway', 'timer-event', 'message-start', 'message-intermediate-throw', 'error-boundary', 'message-boundary', 'timer-boundary'].includes(type)) {
+    } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'timer-event', 'message-start', 'message-intermediate-throw', 'error-boundary', 'message-boundary', 'timer-boundary'].includes(type)) {
       width = 40; height = 40;
     } else {
       width = 120; height = 60;
@@ -683,6 +698,7 @@ const App: React.FC = () => {
       'call-activity': 'CallActivity',
       'gateway': 'ExclusiveGateway', 
       'parallel-gateway': 'ParallelGateway',
+      'inclusive-gateway': 'InclusiveGateway',
       'timer-event': 'TimerEvent',
       'message-start': 'MessageStartEvent',
       'message-intermediate-catch': 'MessageIntermediateCatchEvent',
@@ -855,6 +871,7 @@ const App: React.FC = () => {
           timeoutSeconds: node.data.timeoutSeconds ?? null
         };
       }
+      if (node.type === 'inclusive-gateway') base.defaultFlowId = node.data.defaultFlowId || undefined;
 
        if (['message-start', 'message-intermediate-catch', 'message-intermediate-throw'].includes(node.type)) {
          const isCatch = ['message-start', 'message-intermediate-catch'].includes(node.type);
@@ -1114,6 +1131,7 @@ const App: React.FC = () => {
       'AgentProcessCall': 'agent-process-call',
       'ExclusiveGateway': 'gateway',
       'ParallelGateway': 'parallel-gateway',
+      'InclusiveGateway': 'inclusive-gateway',
       'TimerEvent': 'timer-event',
       'MessageStartEvent': 'message-start',
       'MessageIntermediateCatchEvent': 'message-intermediate-catch',
@@ -1147,7 +1165,7 @@ const App: React.FC = () => {
       if (type === 'pool') {
         width = Number(node.width) || 640;
         height = Number(node.height) || 260;
-      } else if (['start', 'end', 'gateway', 'parallel-gateway', 'timer-event'].includes(type)) {
+      } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'timer-event'].includes(type)) {
         width = 40; height = 40;
       } else {
         width = 120; height = 60;
@@ -1165,6 +1183,7 @@ const App: React.FC = () => {
         height,
         data: {
           label: node.name || node.id,
+          defaultFlowId: node.defaultFlowId || undefined,
           preservedDefinition: node,
           extensionAction: node.extensionAction,
           inputVariables: [],
@@ -1743,6 +1762,7 @@ const App: React.FC = () => {
             <PropertiesPanel
               selectedNodeUids={selectedNodeUids}
               nodes={nodes}
+              edges={edges}
               selectedEdge={edges.find(e => e.id === selectedEdgeId) || null}
               processVariables={variables}
               processId={processId}
@@ -1755,7 +1775,14 @@ const App: React.FC = () => {
               onUpdateEdge={handleUpdateEdge}
               onUpdateVariables={setVariables}
               onDeleteNode={uid => handleDeleteNodes([uid])}
-              onDeleteEdge={id => setEdges(eds => eds.filter(e => e.id !== id))}
+              onDeleteEdge={id => {
+                const deletedEdge = edges.find(edge => edge.id === id);
+                if (deletedEdge) {
+                  const source = nodes.find(node => node.uid === deletedEdge.source);
+                  if (source?.data.defaultFlowId === id) handleUpdateNode(source.uid, { defaultFlowId: undefined });
+                }
+                setEdges(eds => eds.filter(e => e.id !== id));
+              }}
               onFocusValidationIssue={handleFocusValidationIssue}
               deployedForms={deployedFormOptions}
               isLoadingDeployedForms={isLoadingWorkspaceResources}

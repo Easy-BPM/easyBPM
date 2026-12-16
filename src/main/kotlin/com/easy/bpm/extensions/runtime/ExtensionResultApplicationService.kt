@@ -17,12 +17,17 @@ import org.springframework.stereotype.Component
 import org.springframework.transaction.annotation.Transactional
 import java.time.LocalDateTime
 import java.util.UUID
+import com.easy.bpm.service.process.tokens.OccurrenceFailureService
+import com.easy.bpm.service.process.tokens.OccurrenceRoutingCoordinator
+import com.easy.bpm.service.process.tokens.TokenLedgerException
+import org.springframework.jdbc.core.JdbcTemplate
 
 @Component
 class ExtensionResultApplicationService(private val processes: ProcessInstanceRepository, private val store: ExtensionInvocationStore,
     private val variables: ProcessVariableManager, private val contract: ExtensionRuntimeContract, private val mapper: ObjectMapper,
     private val navigator: ProcessNavigator, private val engine: ProcessExecutionEngine, private val incidents: IncidentRepository,
-    private val incidentEvents: IncidentEventRepository, private val timeline: ProcessInstanceTimelineService, private val meters: MeterRegistry) {
+    private val incidentEvents: IncidentEventRepository, private val timeline: ProcessInstanceTimelineService, private val meters: MeterRegistry,
+    private val routing: OccurrenceRoutingCoordinator, private val failures: OccurrenceFailureService, private val jdbc: JdbcTemplate) {
     @Transactional
     fun apply(id: UUID) {
         val observed = store.get(id) ?: return
@@ -49,6 +54,11 @@ class ExtensionResultApplicationService(private val processes: ProcessInstanceRe
         }
         val boundary = if (failure == null) null else navigator.findAttachedErrorBoundary(node, definition)
         val continueProcess = failure == null || boundary != null
+        if (value.executionTokenId != null) {
+            applyOccurrenceResult(process, value, node, boundary, continueProcess, failure, writes)
+            meters.counter("easybpm.extension.applied", "outcome", if (failure == null) "success" else "failure", "reason", failure ?: "SUCCEEDED").increment()
+            return
+        }
         // JDBC consumes before graph continuation, so a same-node loop entry gets a fresh UUID now.
         store.consume(value.id, value.attempt, keepActiveForRetry = !continueProcess)
         if (failure == null) {
@@ -68,6 +78,31 @@ class ExtensionResultApplicationService(private val processes: ProcessInstanceRe
             engine.executeNodes(next, process, definition)
         }
         meters.counter("easybpm.extension.applied", "outcome", if (failure == null) "success" else "failure", "reason", failure ?: "SUCCEEDED").increment()
+    }
+
+    private fun applyOccurrenceResult(process: ProcessInstance, value: ExtensionInvocation, node: JsonNode, boundary: JsonNode?, continueProcess: Boolean,
+        failure: String?, writes: Map<String, JsonNode>) {
+        val token = value.executionTokenId ?: throw TokenLedgerException("OCCURRENCE_REQUIRED")
+        val work = jdbc.query("SELECT state,attempt,fence FROM process_execution_work WHERE process_instance_id=? AND id=? AND execution_token_id=? FOR UPDATE",
+            { rs, _ -> listOf(rs.getString(1), rs.getInt(2), rs.getObject(3, UUID::class.java)) }, process.id, value.id, token).singleOrNull()
+            ?: throw TokenLedgerException("WORK_NOT_FOUND")
+        if (work[1] != value.attempt || work[2] != value.fence || work[0] !in (if (failure == null) setOf("RUNNING") else setOf("PENDING", "RUNNING", "FAILED"))) throw TokenLedgerException("STALE_SOURCE")
+        // Consume the invocation and advance the exact occurrence in one process-locked transaction.
+        store.consume(value.id, value.attempt, keepActiveForRetry = !continueProcess)
+        if (failure == null) {
+            resolveIncident(value)
+            val result = routing.complete(process.id, token, value.id) { instance, _ -> writes.forEach { (name, data) -> variables.upsertProcessVariable(instance.id, name, data) } }
+            if (!result.fired) throw TokenLedgerException("STALE_SOURCE")
+            timeline.recordOccurrence(process.id, value.nodeId, ProcessInstanceEventType.WORKER_COMPLETED, "Extension action completed.", token, value.id)
+        } else if (boundary != null) {
+            val name = boundary.path("config").path("exceptionVariable").asText()
+            if (name.isNotBlank()) variables.upsertProcessVariable(process.id, name, mapper.createObjectNode().put("code", failure).put("message", "Extension action failed"))
+            val result = routing.errorBoundary(process.id, token, value.id, boundary.path("id").asText())
+            if (!result.fired) throw TokenLedgerException("STALE_SOURCE")
+            timeline.recordOccurrence(process.id, value.nodeId, ProcessInstanceEventType.WORKER_FAILED, "Extension action failed.", token, value.id)
+        } else {
+            failures.fail(process.id, token, value.id, failure, IncidentSource.WORKER)
+        }
     }
     private fun fail(process: ProcessInstance, value: ExtensionInvocation, code: String) {
         process.status = ProcessStatus.FAILED; process.currentNode = process.currentNode.orEmpty().filter { it != value.nodeId }

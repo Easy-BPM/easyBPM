@@ -45,6 +45,9 @@ data class Task(
     @Column(nullable = false)
     var assignmentVersion: Long = 0,
     @org.hibernate.annotations.Formula("case when due_date is null then 1 else 0 end")
-    val dueDateMissing: Int = 0
+    val dueDateMissing: Int = 0,
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "execution_token_id")
+    val executionTokenId: java.util.UUID? = null
 )
 

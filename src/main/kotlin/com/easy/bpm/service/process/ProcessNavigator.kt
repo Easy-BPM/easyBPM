@@ -55,6 +55,9 @@ class ProcessNavigator(
         definition: JsonNode,
         completedNodeId: String? = null
     ) {
+        if (instance.executionModelVersion == 2) {
+            throw IllegalStateException("Model-2 marking can only advance through the occurrence ledger")
+        }
         val waiting = nextNodes.isEmpty() && completedNodeId != null &&
             NodeType.fromString(findNode(definition, completedNodeId).get("type").asText()) == NodeType.ParallelGateway
         ProcessTokenState.advance(instance, completedNodeId, nextNodes, waiting)

@@ -8,6 +8,7 @@ import com.easy.bpm.service.metrics.MetricsService
 import com.easy.bpm.service.process.handler.*
 import com.fasterxml.jackson.databind.JsonNode
 import org.slf4j.LoggerFactory
+import com.easy.bpm.service.process.tokens.OccurrenceNodeEntry
 import org.springframework.stereotype.Component
 
 @Component
@@ -25,7 +26,8 @@ class ProcessExecutionEngine(
     private val callActivityHandler: CallActivityHandler,
     private val timelineService: ProcessInstanceTimelineService,
     private val lifecycleManager: ProcessInstanceLifecycleManager,
-    private val businessRuleTaskHandler: ProcessBusinessRuleTaskHandler
+    private val businessRuleTaskHandler: ProcessBusinessRuleTaskHandler,
+    private val occurrenceNodeEntry: OccurrenceNodeEntry? = null
 ) {
     companion object {
         private const val INTERNAL_TIMER_MESSAGE_NAME = "__internal.timer__"
@@ -37,6 +39,9 @@ class ProcessExecutionEngine(
         instance: ProcessInstance,
         definition: JsonNode
     ) {
+        if (instance.executionModelVersion == 2) {
+            throw IllegalStateException("Model-2 instances must be resumed through durable occurrence work")
+        }
         for (nodeId in nodeIds) {
             val node = findNode(definition, nodeId)
             val handled = executeNode(instance, node, definition)
@@ -45,6 +50,10 @@ class ProcessExecutionEngine(
             }
         }
     }
+
+    /** Applies one durable occurrence entry; broker delivery may repeat the same operation safely. */
+    fun executeOccurrence(processInstanceId: Long, operationId: java.util.UUID, attempt: Int = 1): Boolean =
+        requireNotNull(occurrenceNodeEntry) { "Occurrence runtime is not configured" }.enter(processInstanceId, operationId, attempt)
 
     private fun executeNode(
         instance: ProcessInstance,

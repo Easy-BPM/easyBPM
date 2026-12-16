@@ -19,9 +19,10 @@ class ProcessMessageNodeHandler(
     private val processInstanceRepository: ProcessInstanceRepository,
     private val processVariableRepository: ProcessVariableRepository,
     private val variableManager: ProcessVariableManager,
-    private val timelineService: ProcessInstanceTimelineService
+    private val timelineService: ProcessInstanceTimelineService,
+    private val notifications: com.easy.bpm.service.process.tokens.OccurrenceNotifications? = null
 ) {
-    fun handleMessageEvent(instance: ProcessInstance, node: JsonNode) {
+    fun handleMessageEvent(instance: ProcessInstance, node: JsonNode, tokenId: java.util.UUID? = null, operationId: java.util.UUID? = null) {
         val nodeId = node.get("id").asText()
         val properties = node.get("properties")
             ?: throw IllegalArgumentException("MessageEvent $nodeId missing properties")
@@ -36,21 +37,24 @@ class ProcessMessageNodeHandler(
         val timeoutSeconds = properties.get("timeoutSeconds")?.asLong()
         val timeoutAt = timeoutSeconds?.let { LocalDateTime.now().plusSeconds(it) }
 
-        messageSubscriptionService.subscribeToMessage(
+        val subscription = messageSubscriptionService.subscribeToMessage(
             processInstanceId = instance.id,
             nodeId = nodeId,
             messageName = messageName,
             correlationKey = correlationKey,
-            timeoutAt = timeoutAt
+            timeoutAt = timeoutAt,
+            executionTokenId = tokenId
         )
-        timelineService.record(
+        if (tokenId != null) timelineService.recordOccurrence(instance.id, nodeId, ProcessInstanceEventType.MESSAGE_WAITING,
+            "Waiting for message.", tokenId, requireNotNull(operationId))
+        else timelineService.record(
             processInstanceId = instance.id,
             nodeId = nodeId,
             eventType = ProcessInstanceEventType.MESSAGE_WAITING,
             message = "Waiting for message '$messageName' with correlation key '$correlationKey'."
         )
 
-        try {
+        if (tokenId == null) try {
             rabbitPublisher.publishMessageExpected(
                 processInstanceId = instance.id,
                 nodeId = nodeId,
@@ -61,10 +65,14 @@ class ProcessMessageNodeHandler(
         } catch (_: Exception) {
         }
 
+        if (tokenId != null) requireNotNull(notifications).enqueue(instance.id, tokenId, requireNotNull(operationId), "MESSAGE_EXPECTED",
+            mapOf("processInstanceId" to instance.id, "nodeId" to nodeId, "messageName" to messageName,
+                "correlationKey" to correlationKey, "timeoutSeconds" to timeoutSeconds, "subscriptionId" to subscription.id))
+
         touchInstance(instance)
     }
 
-    fun handleTimerEvent(instance: ProcessInstance, node: JsonNode, timerMessageName: String) {
+    fun handleTimerEvent(instance: ProcessInstance, node: JsonNode, timerMessageName: String, tokenId: java.util.UUID? = null, operationId: java.util.UUID? = null) {
         val nodeId = node.get("id").asText()
         val properties = node.get("properties")
             ?: throw IllegalArgumentException("TimerEvent $nodeId missing properties")
@@ -78,14 +86,18 @@ class ProcessMessageNodeHandler(
             processInstanceId = instance.id,
             nodeId = nodeId,
             messageName = timerMessageName,
-            correlationKey = "timer-${instance.id}-$nodeId",
-            timeoutAt = LocalDateTime.now().plusSeconds(timeoutSeconds)
+            correlationKey = if (tokenId == null) "timer-${instance.id}-$nodeId" else "timer-${instance.id}-$tokenId",
+            timeoutAt = LocalDateTime.now().plusSeconds(timeoutSeconds),
+            executionTokenId = tokenId
         )
+
+        if (tokenId != null) timelineService.recordOccurrence(instance.id, nodeId, ProcessInstanceEventType.TIMER_WAITING,
+            "Waiting for timer.", tokenId, requireNotNull(operationId))
 
         touchInstance(instance)
     }
 
-    fun handleMessageIntermediateCatchEvent(instance: ProcessInstance, node: JsonNode) {
+    fun handleMessageIntermediateCatchEvent(instance: ProcessInstance, node: JsonNode, tokenId: java.util.UUID? = null, operationId: java.util.UUID? = null) {
         val nodeId = node.get("id").asText()
         val message = node.get("message")
             ?: throw IllegalArgumentException("MessageIntermediateCatchEvent $nodeId missing 'message' object")
@@ -100,15 +112,18 @@ class ProcessMessageNodeHandler(
 
         val correlationKey = variableManager.evaluateCorrelationKey(correlationKeys[0].asText(), instance)
 
-        messageSubscriptionService.subscribeToMessage(
+        val subscription = messageSubscriptionService.subscribeToMessage(
             processInstanceId = instance.id,
             nodeId = nodeId,
             messageName = messageName,
             correlationKey = correlationKey,
-            timeoutAt = null
+            timeoutAt = null,
+            executionTokenId = tokenId
         )
 
-        try {
+        if (tokenId != null) timelineService.recordOccurrence(instance.id, nodeId, ProcessInstanceEventType.MESSAGE_WAITING,
+            "Waiting for message.", tokenId, requireNotNull(operationId))
+        if (tokenId == null) try {
             rabbitPublisher.publishMessageExpected(
                 processInstanceId = instance.id,
                 nodeId = nodeId,
@@ -118,6 +133,10 @@ class ProcessMessageNodeHandler(
             )
         } catch (_: Exception) {
         }
+
+        if (tokenId != null) requireNotNull(notifications).enqueue(instance.id, tokenId, requireNotNull(operationId), "MESSAGE_EXPECTED",
+            mapOf("processInstanceId" to instance.id, "nodeId" to nodeId, "messageName" to messageName,
+                "correlationKey" to correlationKey, "timeoutSeconds" to null, "subscriptionId" to subscription.id))
 
         touchInstance(instance)
     }
@@ -146,6 +165,34 @@ class ProcessMessageNodeHandler(
         } catch (ex: Exception) {
             // Keep process behavior compatible with the previous best-effort publish.
         }
+    }
+
+    /** Model-2 message publication is durably queued with the exact occurrence before routing continues. */
+    fun enqueueOccurrenceMessageThrow(instance: ProcessInstance, node: JsonNode, tokenId: java.util.UUID, operationId: java.util.UUID) {
+        val nodeId = node.path("id").asText()
+        val message = node.get("message") ?: throw IllegalArgumentException("MessageIntermediateThrowEvent $nodeId missing message")
+        val name = message.path("name").asText().takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("MessageIntermediateThrowEvent $nodeId missing message.name")
+        val keys = message.path("correlationKeys")
+        if (!keys.isArray || keys.size() == 0) throw IllegalArgumentException("MessageIntermediateThrowEvent $nodeId missing message.correlationKeys")
+        val correlationKey = variableManager.evaluateCorrelationKey(keys[0].asText(), instance)
+        val payload = linkedMapOf<String, Any?>()
+        message.path("payload").takeIf { it.isArray }?.forEach { mapping ->
+            val target = mapping.path("targetName").asText().takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("MessageIntermediateThrowEvent payload missing targetName")
+            val source = mapping.path("source").asText()
+            val value = mapping.get("value") ?: throw IllegalArgumentException("MessageIntermediateThrowEvent payload missing value")
+            payload[target] = when (source) {
+                "variable" -> processVariableRepository.findByProcessInstanceIdAndName(instance.id, value.asText())?.value
+                    ?: throw IllegalArgumentException("MessageIntermediateThrowEvent process variable is missing")
+                "static" -> value
+                else -> throw IllegalArgumentException("MessageIntermediateThrowEvent payload source is invalid")
+            }
+        }
+        requireNotNull(notifications).enqueue(instance.id, tokenId, operationId, "MESSAGE_THROWN",
+            mapOf("messageName" to name, "correlationKey" to correlationKey, "variables" to payload))
+        timelineService.recordOccurrence(instance.id, nodeId, ProcessInstanceEventType.MESSAGE_THROWN,
+            "Message publication queued.", tokenId, operationId)
     }
 
     private fun buildThrowPayload(instance: ProcessInstance, payloadArray: JsonNode?): Map<String, Any> {

@@ -82,7 +82,10 @@ data class Incident(
 
     @Enumerated(EnumType.STRING)
     @Column(name = "resolution_action", length = 50)
-    var resolutionAction: IncidentResolutionAction? = null
+    var resolutionAction: IncidentResolutionAction? = null,
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "execution_token_id")
+    val executionTokenId: java.util.UUID? = null
 )
 
 enum class IncidentStatus {

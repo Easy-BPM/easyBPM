@@ -578,11 +578,13 @@ export const Canvas: React.FC<CanvasProps> = ({
           const hasError = invalidEdgeIds.includes(edge.id);
           const hasWarning = warningEdgeIds.includes(edge.id);
           const isBoundaryEdge = source?.type?.includes('boundary');
+          const isDefaultFlow = source?.type === 'inclusive-gateway' && source.data.defaultFlowId === edge.id;
           const labelPos = getLabelPosition(path);
           const stroke = isDocumentationAssociation ? (isSelected ? '#3b82f6' : '#64748b') : isSelected ? '#3b82f6' : hasError ? '#ef4444' : isBoundaryEdge ? '#ef4444' : hasWarning ? '#f59e0b' : '#94a3b8';
           const markerId = isDocumentationAssociation ? undefined : isSelected ? 'url(#arrowhead-selected)' : isBoundaryEdge ? 'url(#arrowhead-error)' : 'url(#arrowhead)';
           return (
             <g key={edge.id} onClick={(e) => {e.stopPropagation(); onSelectEdge(edge.id); onSelectNodes([]);}} className="group cursor-pointer">
+              <title>{`Sequence flow ${edge.id}${isDefaultFlow ? ', inclusive gateway default route' : ''}${edge.condition ? `, condition ${edge.condition}` : ''}`}</title>
                 <path d={path} stroke="transparent" strokeWidth="15" fill="none" />
               <path d={path} fill="none" stroke={stroke} strokeWidth={isDocumentationAssociation ? (isSelected ? "2" : "1.5") : isSelected ? "3" : isBoundaryEdge ? "2.5" : "2"} markerEnd={markerId} strokeLinejoin="round" strokeDasharray={isDocumentationAssociation ? '2 5' : isBoundaryEdge ? '5,3' : (hasWarning && !isSelected ? '6 4' : undefined)} opacity={isDocumentationAssociation && !isSelected ? 0.7 : 1} />
                 {isSelected && !isDocumentationAssociation && (
@@ -628,6 +630,7 @@ export const Canvas: React.FC<CanvasProps> = ({
                         <text y="4" textAnchor="middle" className="text-[10px] fill-slate-300 font-mono font-bold">♦</text>
                     </g>
                 )}
+                {isDefaultFlow && labelPos && <g transform={`translate(${labelPos.x + 14}, ${labelPos.y - 14})`} aria-label="Default route"><rect x="-29" y="-9" width="58" height="18" rx="7" className="fill-orange-100 stroke-orange-500" /><text textAnchor="middle" y="3" className="fill-orange-900 text-[8px] font-bold">DEFAULT</text></g>}
             </g>
           );
         })}
@@ -656,9 +659,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           const hasWarning = warningNodeUids.includes(node.uid);
           return (
           <g key={node.uid} transform={`translate(${node.position.x + node.width / 2}, ${node.position.y + node.height / 2})`} onMouseDown={(e) => handleMouseDownNode(e, node)} onMouseUp={(e) => handleNodeMouseUp(e, node)} onMouseEnter={() => setHoveredNodeUid(node.uid)} onMouseLeave={() => setHoveredNodeUid(null)} className="cursor-move group">
-            {isSelected && <rect x={-node.width/2-4} y={-node.height/2-4} width={node.width+8} height={node.height+8} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 8 : (['gateway', 'parallel-gateway'].includes(node.type) ? 4 : '50%')} fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="4 2" />}
-            {!isSelected && hasError && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#dc2626" strokeWidth="2" strokeDasharray="5 3" />}
-            {!isSelected && !hasError && hasWarning && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="5 3" />}
+            {isSelected && <rect x={-node.width/2-4} y={-node.height/2-4} width={node.width+8} height={node.height+8} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 8 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 4 : '50%')} fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="4 2" />}
+            {!isSelected && hasError && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#dc2626" strokeWidth="2" strokeDasharray="5 3" />}
+            {!isSelected && !hasError && hasWarning && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="5 3" />}
             {isDocumentation && (
               <g>
                 <rect
@@ -751,7 +754,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               </g>
             )}
             {node.type === 'end' && <circle r="20" filter="url(#shadow)" className="fill-[#111a21] stroke-red-500 stroke-[4px]" />}
-            {['gateway', 'parallel-gateway'].includes(node.type) && <rect width="28" height="28" transform="rotate(45)" x="-14" y="-14" filter="url(#shadow)" className="fill-[#111a21] stroke-orange-500 stroke-[2px]" />}
+            {['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) && <rect width="28" height="28" transform="rotate(45)" x="-14" y="-14" filter="url(#shadow)" className="fill-[#111a21] stroke-orange-500 stroke-[2px]" />}
             {isTask && <rect x={-node.width/2} y={-node.height/2} width={node.width} height={node.height} rx="6" filter="url(#shadow)" className={`fill-[#111a21] stroke-[2px] ${node.type === 'user-task' ? 'stroke-blue-500' : (node.type === 'api-task' ? 'stroke-purple-500' : (node.type === 'code-task' ? 'stroke-indigo-500' : (node.type === 'ai-task' ? 'stroke-pink-500' : (node.type === 'agent-process-call' ? 'stroke-cyan-400' : (node.type === 'call-activity' ? 'stroke-cyan-500' : 'stroke-amber-500')))))}`} />}
             {isTask && (
               <rect
@@ -772,6 +775,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             {node.type === 'call-activity' && <Layers x={-node.width/2+12} y={-node.height/2 + node.height / 2 - 8} className="w-4 h-4 text-cyan-500 pointer-events-none" />}
             {node.type === 'gateway' && <GitFork x="-8" y="-8" className="w-4 h-4 text-orange-600 pointer-events-none opacity-80" />}
             {node.type === 'parallel-gateway' && <Plus x="-8" y="-8" className="w-4 h-4 text-orange-600 pointer-events-none opacity-80" />}
+            {node.type === 'inclusive-gateway' && <circle r="5" fill="none" stroke="#ea580c" strokeWidth="2" pointerEvents="none" aria-label="Inclusive gateway" />}
             <foreignObject
               x={isDocumentation ? -node.width/2 + 8 : (isTask ? -node.width/2 + 38 : (isBoxMessageCatch ? -node.width/2 + 30 : -(node.width+80)/2))}
               y={isDocumentation ? -node.height/2 + 5 : ((isTask || isBoxMessageCatch) ? -node.height/2 : node.height/2+1)}

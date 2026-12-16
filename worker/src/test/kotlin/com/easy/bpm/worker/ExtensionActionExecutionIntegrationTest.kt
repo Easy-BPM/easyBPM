@@ -54,7 +54,7 @@ import org.xml.sax.InputSource
     "spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=update",
     "spring.jpa.database-platform=org.hibernate.dialect.PostgreSQLDialect",
     "easybpm.security.enabled=false", "easybpm.test-data.enabled=false",
-    "easybpm.sla.initial-delay-ms=86400000", "logging.level.root=WARN"
+    "easybpm.sla.initial-delay-ms=86400000", "easybpm.occurrences.admission-enabled=false", "logging.level.root=WARN"
 ])
 class ExtensionActionExecutionIntegrationTest {
     companion object {

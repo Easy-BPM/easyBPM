@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" id="Definitions_inclusive" targetNamespace="https://easybpm.local/process/inclusive">
+  <bpmn:process id="inclusive_route" name="Inclusive route" isExecutable="true">
+    <bpmn:startEvent id="start" name="Start" />
+    <bpmn:inclusiveGateway id="route" name="Choose routes" default="flow_default" />
+    <bpmn:endEvent id="matched" name="Matched" />
+    <bpmn:endEvent id="fallback" name="Fallback" />
+    <bpmn:sequenceFlow id="flow_start" sourceRef="start" targetRef="route" />
+    <bpmn:sequenceFlow id="flow_match" sourceRef="route" targetRef="matched">
+      <bpmn:conditionExpression xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="bpmn:tFormalExpression">${approved} == true</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="flow_default" sourceRef="route" targetRef="fallback" />
+  </bpmn:process>
+</bpmn:definitions>

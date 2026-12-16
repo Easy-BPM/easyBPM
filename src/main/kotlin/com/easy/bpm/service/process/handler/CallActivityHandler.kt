@@ -18,6 +18,15 @@ import jakarta.transaction.Transactional
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.time.LocalDateTime
+import java.util.UUID
+import com.easy.bpm.service.process.tokens.ExecutionTokenLedger
+import com.easy.bpm.service.process.tokens.OccurrenceProcessAdmission
+import com.easy.bpm.service.process.tokens.OccurrenceRoutingCoordinator
+import com.easy.bpm.service.process.tokens.OccurrenceFailureService
+import com.easy.bpm.service.process.tokens.OccurrenceWorkStore
+import com.easy.bpm.service.process.tokens.TokenLedgerException
+import com.easy.bpm.model.incident.IncidentSource
+import org.springframework.jdbc.core.JdbcTemplate
 
 /**
  * Service for handling call activity (subprocess) execution and variable mapping.
@@ -36,7 +45,12 @@ class CallActivityHandler(
     private val callActivityMappingRepository: CallActivityMappingRepository,
     private val processVariableRepository: ProcessVariableRepository,
     private val variableMappingService: VariableMappingService,
-    private val objectMapper: ObjectMapper
+    private val objectMapper: ObjectMapper,
+    private val occurrenceLedger: ExecutionTokenLedger,
+    private val occurrenceAdmission: OccurrenceProcessAdmission,
+    private val occurrenceRouting: OccurrenceRoutingCoordinator,
+    private val occurrenceFailure: OccurrenceFailureService,
+    private val jdbc: JdbcTemplate
 ) {
 
     companion object {
@@ -135,6 +149,36 @@ class CallActivityHandler(
         }
     }
 
+    /** Creates a child for one exact model-2 call occurrence. Regular admission remains model 1. */
+    @Transactional
+    fun executeOccurrenceCallActivity(parent: ProcessInstance, node: JsonNode, definition: JsonNode, token: UUID, operation: UUID): Boolean {
+        if (parent.executionModelVersion != 2 || occurrenceLedger.marking(parent.id).none { it.id == token && it.nodeId == node.path("id").asText() })
+            throw TokenLedgerException("STALE_SOURCE")
+        val existing = callActivityMappingRepository.findByParentInstanceIdAndParentExecutionTokenId(parent.id, token)
+        if (existing != null) return true
+        val callNodeId = node.path("id").asText()
+        val targetKey = node.path("config").path("processKey").asText().takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("Call activity node '$callNodeId' missing processKey")
+        if (parent.nestingLevel >= DEFAULT_MAX_NESTING_LEVEL) throw IllegalArgumentException("Call activity nesting depth exceeds maximum")
+        val childDefinition = processDefinitionRepository.findTopByKeyOrderByVersionDesc(targetKey)
+            ?: throw IllegalArgumentException("Process definition not found for key: '$targetKey'")
+        // Reject unsupported child graphs before persisting the child or mapping.
+        // The runtime admission check remains as defense in depth.
+        val childGraph = BpmnXmlCodec.parseDefinition(childDefinition.definitionJson, objectMapper)
+        occurrenceAdmission.validateDefinition(childGraph)
+        detectCircularReference(parent, childDefinition)
+        val child = processInstanceRepository.save(ProcessInstance(
+            processDefinition = childDefinition, status = ProcessStatus.ACTIVE, currentNode = mutableListOf(),
+            parentInstanceId = parent.id, callActivityNodeId = callNodeId, nestingLevel = parent.nestingLevel + 1,
+            executionModelVersion = 2
+        ))
+        occurrenceAdmission.initializeChildVariables(child)
+        val mapping = registerCallActivityMapping(parent, child, node, token)
+        applyInputVariableMapping(parent, child, mapping)
+        occurrenceAdmission.prepareChild(child)
+        return true
+    }
+
     /**
      * Handle completion of a child process instance and resume parent.
      * 
@@ -158,6 +202,20 @@ class CallActivityHandler(
 
             val parentInstance = processInstanceRepository.findById(mapping.parentInstanceId)
                 .orElseThrow { IllegalArgumentException("Parent instance not found: ${mapping.parentInstanceId}") }
+
+            if (parentInstance.executionModelVersion == 2) {
+                val lockedParent = processInstanceRepository.findByIdForUpdate(parentInstance.id)
+                    ?: throw IllegalArgumentException("Parent instance not found: ${parentInstance.id}")
+                if (lockedParent.status !in setOf(ProcessStatus.ACTIVE, ProcessStatus.WAITING)) return
+                val token = mapping.parentExecutionTokenId ?: throw TokenLedgerException("OCCURRENCE_REQUIRED")
+                val operation = occurrenceWorkForToken(lockedParent.id, token)
+                val routed = occurrenceRouting.complete(lockedParent.id, token, operation) { parent, _ ->
+                    applyOutputVariableMapping(parent, childInstance, mapping)
+                    callActivityMappingRepository.delete(mapping)
+                }
+                if (!routed.fired) throw TokenLedgerException("STALE_SOURCE")
+                return
+            }
 
             logger.info(
                 "Handling completion of child process instance {} (parent={})",
@@ -239,6 +297,26 @@ class CallActivityHandler(
 
             val parentInstance = processInstanceRepository.findById(mapping.parentInstanceId)
                 .orElseThrow { IllegalArgumentException("Parent instance not found: ${mapping.parentInstanceId}") }
+
+            if (parentInstance.executionModelVersion == 2) {
+                val lockedParent = processInstanceRepository.findByIdForUpdate(parentInstance.id)
+                    ?: throw IllegalArgumentException("Parent instance not found: ${parentInstance.id}")
+                val token = mapping.parentExecutionTokenId ?: throw TokenLedgerException("OCCURRENCE_REQUIRED")
+                val operation = occurrenceWorkForToken(lockedParent.id, token)
+                val definition = BpmnXmlCodec.parseDefinition(lockedParent.processDefinition.definitionJson, objectMapper)
+                val callNode = definition.path("nodes").singleOrNull { it.path("id").asText() == mapping.callActivityNodeId }
+                    ?: throw TokenLedgerException("INVALID_GRAPH")
+                val boundary = findAttachedErrorBoundary(callNode, definition)
+                if (boundary == null) occurrenceFailure.fail(lockedParent.id, token, operation, "CHILD_PROCESS_FAILED", IncidentSource.PROCESS_ENGINE)
+                else {
+                    val exceptionVariable = boundary.path("config").path("exceptionVariable").asText()
+                    if (exceptionVariable.isNotBlank()) captureErrorVariable(lockedParent.id, exceptionVariable, errorMessage)
+                    val routed = occurrenceRouting.errorBoundary(lockedParent.id, token, operation, boundary.path("id").asText())
+                    if (!routed.fired) throw TokenLedgerException("STALE_SOURCE")
+                }
+                callActivityMappingRepository.delete(mapping)
+                return
+            }
 
             logger.warn(
                 "Propagating error from child {} to parent {}: {}",
@@ -413,7 +491,8 @@ class CallActivityHandler(
     private fun registerCallActivityMapping(
         parentInstance: ProcessInstance,
         childInstance: ProcessInstance,
-        callActivityNode: JsonNode
+        callActivityNode: JsonNode,
+        parentToken: UUID? = null
     ): CallActivityMapping {
         val config = callActivityNode.get("config") ?: return createDefaultMapping(parentInstance, childInstance, callActivityNode)
 
@@ -427,11 +506,17 @@ class CallActivityHandler(
             callActivityNodeId = callActivityNode.get("id").asText(),
             inputMappings = inputMappingsJson,
             outputMappings = outputMappingsJson,
-            propagateAllVariables = propagateAll
+            propagateAllVariables = propagateAll,
+            parentExecutionTokenId = parentToken
         )
 
         return callActivityMappingRepository.save(mapping)
     }
+
+    private fun occurrenceWorkForToken(process: Long, token: UUID): UUID = jdbc.query(
+        "SELECT id FROM process_execution_work WHERE process_instance_id=? AND execution_token_id=? AND kind='EXECUTE'",
+        { rs, _ -> rs.getObject(1, UUID::class.java) }, process, token
+    ).singleOrNull() ?: throw TokenLedgerException("WORK_NOT_FOUND")
 
     private fun createDefaultMapping(
         parentInstance: ProcessInstance,

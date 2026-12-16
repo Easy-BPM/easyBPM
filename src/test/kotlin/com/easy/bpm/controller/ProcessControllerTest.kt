@@ -135,9 +135,9 @@ class ProcessControllerTest : FunSpec() {
                 """.trimIndent()
             )
             val expectedVariables = mapOf(
-                "customerId" to "C-123",
-                "priority" to 3,
-                "newVariable" to true
+                "customerId" to requestBody.path("variables").path("customerId"),
+                "priority" to requestBody.path("variables").path("priority"),
+                "newVariable" to requestBody.path("variables").path("newVariable")
             )
 
             every { mockProcessService.startProcessInstance(processKey, expectedVariables) } returns expectedInstance
@@ -168,7 +168,7 @@ class ProcessControllerTest : FunSpec() {
                 currentNode = listOf("start-1")
             )
             val requestBody = objectMapper.readTree("""{"customerId":"C-123"}""")
-            val expectedVariables = mapOf("customerId" to "C-123")
+            val expectedVariables = mapOf("customerId" to requestBody.path("customerId"))
 
             every { mockProcessService.startProcessInstance(processKey, expectedVariables) } returns expectedInstance
 

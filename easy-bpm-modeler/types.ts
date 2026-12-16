@@ -1,4 +1,4 @@
-export type NodeType = 'start' | 'end' | 'user-task' | 'service-task' | 'business-rule-task' | 'api-task' | 'code-task' | 'ai-task' | 'agent-process-call' | 'call-activity' | 'gateway' | 'parallel-gateway' | 'timer-event' | 'message-start' | 'message-intermediate-catch' | 'message-intermediate-throw' | 'error-boundary' | 'message-boundary' | 'timer-boundary' | 'pool' | 'documentation';
+export type NodeType = 'start' | 'end' | 'user-task' | 'service-task' | 'business-rule-task' | 'api-task' | 'code-task' | 'ai-task' | 'agent-process-call' | 'call-activity' | 'gateway' | 'parallel-gateway' | 'inclusive-gateway' | 'timer-event' | 'message-start' | 'message-intermediate-catch' | 'message-intermediate-throw' | 'error-boundary' | 'message-boundary' | 'timer-boundary' | 'pool' | 'documentation';
 
 export interface Position {
   x: number;
@@ -97,6 +97,8 @@ export interface NodeData {
   agentTimeoutUnit?: 'SECONDS' | 'MINUTES' | 'HOURS' | 'DAYS';
   // Gateway specific
   condition?: string;
+  /** Stable BPMN sequence-flow id selected as the inclusive gateway default. */
+  defaultFlowId?: string;
   // Message Event specific
   messageName?: string;
   correlationKeys?: string;

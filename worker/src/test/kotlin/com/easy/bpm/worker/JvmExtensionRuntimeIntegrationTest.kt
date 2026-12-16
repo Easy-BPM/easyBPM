@@ -47,7 +47,7 @@ import com.easy.bpm.extensions.sdk.ExtensionPackageProvider
 @SpringBootTest(classes = [BpmApplication::class], properties = [
     "spring.flyway.enabled=true", "spring.jpa.hibernate.ddl-auto=none",
     "easybpm.security.enabled=false", "easybpm.test-data.enabled=false",
-    "easybpm.extensions.runtime.enabled=true", "easybpm.extensions.runtime.concurrency=2",
+    "easybpm.extensions.runtime.enabled=true", "easybpm.extensions.runtime.concurrency=2", "easybpm.occurrences.admission-enabled=true",
     "easybpm.extensions.runtime.initial-delay-ms=86400000", "easybpm.sla.initial-delay-ms=86400000",
     "logging.level.root=WARN"
 ])
@@ -194,7 +194,8 @@ class JvmExtensionRuntimeIntegrationTest {
         assertEquals("Customer: João", result.getValue("transformed").path("display-label").asText())
         assertEquals(mapper.readTree("[0,false,null]"), result.getValue("transformed").path("items"))
         val preciseAmount = BigDecimal(jdbc.queryForObject("SELECT value::text FROM historic_process_variable WHERE process_instance_id=? AND name=?", String::class.java, id, "amount")!!)
-        assertEquals(0, BigDecimal("1234567890.123456789012345678").compareTo(preciseAmount))
+        val invocationAmount = invocation(id).snapshot.path("inputs").path("amount").decimalValue()
+        assertEquals(0, BigDecimal("1234567890.123456789012345678").compareTo(preciseAmount), "Archived amount was $preciseAmount; invocation input was $invocationAmount")
         assertFalse(result.getValue("enabled").asBoolean())
         val completed = invocation(id)
         assertEquals(completed.id.toString(), result.getValue("external-key").asText())
@@ -291,7 +292,7 @@ class JvmExtensionRuntimeIntegrationTest {
         val value = invocation(id)
         assertTrue(value.applied)
         assertFalse(value.active)
-        assertEquals(0L, incidents.countByProcessInstanceId(id))
+        assertEquals(0L, incidents.countByProcessInstanceId(id), incidents.findByProcessInstanceId(id).joinToString { "${it.message} | ${it.technicalDetails}" })
         assertNull(values(id)["result"])
         assertEquals("ACTION_FAILED", values(id).getValue("caughtError").path("code").asText())
         assertFalse(values(id).getValue("caughtError").toString().contains("canary"))

@@ -19,10 +19,11 @@ interface MessageSubscriptionRepository : JpaRepository<MessageSubscription, Lon
     ): MessageSubscription?
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT s FROM MessageSubscription s WHERE s.messageName=:messageName AND s.correlationKey=:correlationKey AND s.status=:status AND s.executionTokenId IS NULL ORDER BY s.id ASC")
     fun findFirstByMessageNameAndCorrelationKeyAndStatusOrderByIdAsc(
-        messageName: String,
-        correlationKey: String,
-        status: MessageSubscriptionStatus
+        @Param("messageName") messageName: String,
+        @Param("correlationKey") correlationKey: String,
+        @Param("status") status: MessageSubscriptionStatus
     ): MessageSubscription?
 
     fun findByProcessInstanceIdAndNodeId(
@@ -44,6 +45,7 @@ interface MessageSubscriptionRepository : JpaRepository<MessageSubscription, Lon
             WHERE status = 'AWAITING'
               AND timeout_at IS NOT NULL
               AND timeout_at < :now
+              AND execution_token_id IS NULL
             ORDER BY timeout_at ASC, id ASC
             LIMIT :batchSize
             FOR UPDATE SKIP LOCKED

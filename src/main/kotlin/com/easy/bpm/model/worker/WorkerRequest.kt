@@ -31,7 +31,10 @@ data class WorkerRequest(
 
     val createdAt: LocalDateTime = LocalDateTime.now(),
     var lastAttemptAt: LocalDateTime? = null,
-    var completedAt: LocalDateTime? = null
+    var completedAt: LocalDateTime? = null,
+    @get:com.fasterxml.jackson.annotation.JsonIgnore
+    @Column(name = "execution_token_id")
+    val executionTokenId: java.util.UUID? = null
 )
 
 enum class WorkerRequestStatus {
