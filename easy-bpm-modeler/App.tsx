@@ -515,6 +515,32 @@ const App: React.FC = () => {
         });
       }
 
+      if (node.type === 'event-based-gateway') {
+        const outgoingEdges = edges.filter(edge => edge.source === node.uid);
+        if (incoming !== 1 || outgoingEdges.length < 2) addIssue('error', `Event-based gateway ${node.id} requires exactly one incoming and at least two outgoing flows.`, { nodeUid: node.uid, nodeId: node.id });
+        if (node.data.defaultFlowId) addIssue('error', `Event-based gateway ${node.id} cannot define a default flow.`, { nodeUid: node.uid, nodeId: node.id });
+        const targets = new Set<string>();
+        outgoingEdges.forEach(edge => {
+          if ((edge.condition || '').trim()) addIssue('error', `Event-based gateway ${node.id} outgoing flows cannot have conditions.`, { edgeId: edge.id, nodeUid: node.uid, nodeId: node.id });
+          if (targets.has(edge.target)) addIssue('error', `Event-based gateway ${node.id} cannot target the same catch event twice.`, { edgeId: edge.id, nodeUid: node.uid, nodeId: node.id });
+          targets.add(edge.target);
+          const target = nodesByUid.get(edge.target) || nodes.find(candidate => candidate.id === edge.target);
+          if (!target || !['message-intermediate-catch', 'timer-event'].includes(target.type)) {
+            addIssue('error', `Event-based gateway ${node.id} must target message or timer intermediate catch events.`, { edgeId: edge.id, nodeUid: node.uid, nodeId: node.id });
+            return;
+          }
+          if (edges.filter(candidate => candidate.target === target.uid).length !== 1 || edges.filter(candidate => candidate.source === target.uid).length !== 1) {
+            addIssue('error', `Event catch ${target.id} must have only this incoming flow and exactly one outgoing flow.`, { edgeId: edge.id, nodeUid: node.uid, nodeId: node.id });
+          }
+          if (target.type === 'timer-event' && (!Number.isInteger(Number(target.data.timeoutSeconds)) || Number(target.data.timeoutSeconds) <= 0)) {
+            addIssue('error', `Timer catch ${target.id} requires timeoutSeconds > 0.`, { nodeUid: target.uid, nodeId: target.id });
+          }
+          if (target.type === 'message-intermediate-catch' && (!target.data.messageName?.trim() || !target.data.correlationKeys?.split(',')[0]?.trim())) {
+            addIssue('error', `Message catch ${target.id} requires a message name and first correlation key.`, { nodeUid: target.uid, nodeId: target.id });
+          }
+        });
+      }
+
       if (BOUNDARY_TYPES.includes(node.type)) {
         const parent = node.attachedTo
           ? (nodesByUid.get(node.attachedTo) || nodes.find(candidate => candidate.id === node.attachedTo))
@@ -631,7 +657,7 @@ const App: React.FC = () => {
       width = 640; height = 260;
     } else if (type === 'documentation') {
       width = 180; height = 100;
-    } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'timer-event', 'message-start', 'message-intermediate-throw', 'error-boundary', 'message-boundary', 'timer-boundary'].includes(type)) {
+    } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway', 'timer-event', 'message-start', 'message-intermediate-throw', 'error-boundary', 'message-boundary', 'timer-boundary'].includes(type)) {
       width = 40; height = 40;
     } else {
       width = 120; height = 60;
@@ -699,6 +725,7 @@ const App: React.FC = () => {
       'gateway': 'ExclusiveGateway', 
       'parallel-gateway': 'ParallelGateway',
       'inclusive-gateway': 'InclusiveGateway',
+      'event-based-gateway': 'EventBasedGateway',
       'timer-event': 'TimerEvent',
       'message-start': 'MessageStartEvent',
       'message-intermediate-catch': 'MessageIntermediateCatchEvent',
@@ -872,6 +899,7 @@ const App: React.FC = () => {
         };
       }
       if (node.type === 'inclusive-gateway') base.defaultFlowId = node.data.defaultFlowId || undefined;
+      if (node.type === 'event-based-gateway') { base.eventGatewayType = 'Exclusive'; base.instantiate = false; }
 
        if (['message-start', 'message-intermediate-catch', 'message-intermediate-throw'].includes(node.type)) {
          const isCatch = ['message-start', 'message-intermediate-catch'].includes(node.type);
@@ -1132,6 +1160,7 @@ const App: React.FC = () => {
       'ExclusiveGateway': 'gateway',
       'ParallelGateway': 'parallel-gateway',
       'InclusiveGateway': 'inclusive-gateway',
+      'EventBasedGateway': 'event-based-gateway',
       'TimerEvent': 'timer-event',
       'MessageStartEvent': 'message-start',
       'MessageIntermediateCatchEvent': 'message-intermediate-catch',
@@ -1165,7 +1194,7 @@ const App: React.FC = () => {
       if (type === 'pool') {
         width = Number(node.width) || 640;
         height = Number(node.height) || 260;
-      } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'timer-event'].includes(type)) {
+      } else if (['start', 'end', 'gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway', 'timer-event'].includes(type)) {
         width = 40; height = 40;
       } else {
         width = 120; height = 60;

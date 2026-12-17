@@ -23,7 +23,8 @@ class OccurrenceTimerTimeouts(
     private val routing: OccurrenceRoutingCoordinator,
     private val timeline: ProcessInstanceTimelineService,
     private val jdbc: JdbcTemplate,
-    private val failures: OccurrenceFailureService? = null
+    private val failures: OccurrenceFailureService? = null,
+    private val eventRace: EventBasedGatewayRace? = null
 ) {
     fun due(): List<Long> = jdbc.query("""SELECT s.id FROM message_subscription s JOIN process_instance p ON p.id=s.process_instance_id
         WHERE p.execution_model_version=2 AND p.status IN ('ACTIVE','WAITING') AND s.execution_token_id IS NOT NULL
@@ -47,6 +48,10 @@ class OccurrenceTimerTimeouts(
         val attempt = jdbc.query("SELECT id,attempt FROM process_execution_work WHERE process_instance_id=? AND execution_token_id=? AND kind='EXECUTE' AND state='PENDING' AND entered_at IS NOT NULL", { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getInt(2) }, owner, token).singleOrNull() ?: throw TokenLedgerException("WORK_NOT_FOUND")
         if (subscription.executionAttempt != attempt.second) return false
         val operation = attempt.first
+        when (eventRace?.claim(owner, token) ?: EventRaceClaim.NOT_RACE) {
+            EventRaceClaim.LOST -> return true
+            EventRaceClaim.WON, EventRaceClaim.NOT_RACE -> Unit
+        }
         subscription.status = MessageSubscriptionStatus.TIMEOUT
         subscription.receivedAt = LocalDateTime.now()
         subscriptions.save(subscription)

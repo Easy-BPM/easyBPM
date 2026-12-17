@@ -6,6 +6,7 @@ enum class NodeType(val typeName: String) {
     UserTask("HumanTask"),
     Integration("Integration"),
     InclusiveGateway("InclusiveGateway"),
+    EventBasedGateway("EventBasedGateway"),
     ExclusiveGateway("ExclusiveGateway"),
     ParallelGateway("ParallelGateway"),
     APITask("APITask"),

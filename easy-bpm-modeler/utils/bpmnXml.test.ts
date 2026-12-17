@@ -67,6 +67,34 @@ test('Inclusive Gateway import, name/layout edits, and export preserve flow iden
   assert.equal(roundTrip.flows.find((flow: any) => flow.id === 'flow_match').condition, '${approved} == true');
 });
 
+test('Event-based Gateway uses native BPMN XML attributes and preserves event catch targets', () => {
+  const definition = {
+    processId: 'event_race', processName: 'Event race',
+    nodes: [
+      { id: 'start', type: 'StartEvent' },
+      { id: 'race', type: 'EventBasedGateway', eventGatewayType: 'Exclusive', instantiate: false },
+      { id: 'mail', type: 'MessageIntermediateCatchEvent', message: { name: 'invoice', correlationKeys: ['${invoiceId}'] } },
+      { id: 'delay', type: 'TimerEvent', properties: { timeoutSeconds: 30 } },
+      { id: 'mail_done', type: 'EndEvent' }, { id: 'timer_done', type: 'EndEvent' }
+    ],
+    flows: [
+      { id: 'in', from: 'start', to: 'race' }, { id: 'message_wins', from: 'race', to: 'mail' },
+      { id: 'timer_wins', from: 'race', to: 'delay' }, { id: 'mail_next', from: 'mail', to: 'mail_done' },
+      { id: 'timer_next', from: 'delay', to: 'timer_done' }
+    ]
+  };
+  const xml = processDefinitionToBpmnXml(definition);
+  assert.match(xml, /<bpmn:eventBasedGateway[^>]*eventGatewayType="Exclusive" instantiate="false"/);
+  const roundTrip = bpmnXmlToProcessDefinition(xml);
+  const gateway = roundTrip.nodes.find((node: any) => node.id === 'race');
+  assert.equal(gateway.type, 'EventBasedGateway');
+  assert.equal(gateway.eventGatewayType, 'Exclusive');
+  assert.equal(gateway.instantiate, false);
+  assert.deepEqual(roundTrip.flows.map((flow: any) => flow.id), definition.flows.map((flow: any) => flow.id));
+  assert.equal(roundTrip.nodes.find((node: any) => node.id === 'mail').message.name, 'invoice');
+  assert.equal(roundTrip.nodes.find((node: any) => node.id === 'delay').properties.timeoutSeconds, 30);
+});
+
 test('Imported default conditions remain invalid until explicitly removed', () => {
   const imported: any = bpmnXmlToProcessDefinition(fixture);
   const gateway = imported.nodes.find((node: any) => node.id === 'route');

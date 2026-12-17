@@ -44,10 +44,10 @@ class ExecutionTokenLedger(private val jdbc: JdbcTemplate) {
     }
 
     @Transactional
-    fun advance(process: Long, transition: UUID, sources: List<UUID>, destinations: List<TokenDestination>): TokenTransitionResult {
+    fun advance(process: Long, transition: UUID, sources: List<UUID>, destinations: List<TokenDestination>, eventGatewayActivationId: UUID? = null): TokenTransitionResult {
         lock(process, true); validate(destinations)
         if (sources.isEmpty() || sources.size > 1000 || sources.toSet().size != sources.size) throw TokenLedgerException("INVALID_SOURCE")
-        val fingerprint = fingerprint(sources, destinations)
+        val fingerprint = fingerprint(sources, destinations, eventGatewayActivationId?.let { "EVENT_GATEWAY:$it" } ?: "ADVANCE")
         if (exists(process, transition, fingerprint)) return TokenTransitionResult(false, outputs(process, transition))
         active(process)
         sources.forEach { id ->
@@ -56,7 +56,7 @@ class ExecutionTokenLedger(private val jdbc: JdbcTemplate) {
         }
         record(process, transition, fingerprint)
         sources.forEach { jdbc.update("INSERT INTO process_token_transition_source(process_instance_id,transition_id,token_id) VALUES (?,?,?)", process, transition, it) }
-        insert(process, transition, destinations); return TokenTransitionResult(true, outputs(process, transition))
+        insert(process, transition, destinations, eventGatewayActivationId); return TokenTransitionResult(true, outputs(process, transition))
     }
 
     @Transactional
@@ -109,7 +109,7 @@ class ExecutionTokenLedger(private val jdbc: JdbcTemplate) {
         try { jdbc.update("INSERT INTO process_token_transition(id,process_instance_id,request_fingerprint) VALUES (?,?,?)", transition, process, fingerprint) }
         catch (_: org.springframework.dao.DuplicateKeyException) { throw TokenLedgerException("TRANSITION_CONFLICT") }
     }
-    private fun insert(process: Long, transition: UUID, destinations: List<TokenDestination>) {
-        destinations.forEach { d -> jdbc.update("INSERT INTO process_execution_token(id,process_instance_id,node_id,incoming_flow_id,birth_transition_id,status) VALUES (?,?,?,?,?,'ACTIVE')", UUID.randomUUID(), process, d.nodeId, d.incomingFlowId, transition) }
+    private fun insert(process: Long, transition: UUID, destinations: List<TokenDestination>, eventGatewayActivationId: UUID? = null) {
+        destinations.forEach { d -> jdbc.update("INSERT INTO process_execution_token(id,process_instance_id,node_id,incoming_flow_id,birth_transition_id,status,event_gateway_activation_id) VALUES (?,?,?,?,?,'ACTIVE',?)", UUID.randomUUID(), process, d.nodeId, d.incomingFlowId, transition, eventGatewayActivationId) }
     }
 }

@@ -4,6 +4,7 @@ import com.easy.bpm.enum.NodeType
 import com.easy.bpm.repository.process.ProcessInstanceRepository
 import com.easy.bpm.service.process.GatewayService
 import com.easy.bpm.util.BpmnXmlCodec
+import com.easy.bpm.service.process.EventBasedGatewayGraphValidator
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.JsonNode
 import com.easy.bpm.model.process.ProcessInstance
@@ -62,6 +63,7 @@ class OccurrenceRoutingCoordinator(
         val marking = ledger.marking(process)
         val current = marking.singleOrNull { it.id == token } ?: throw TokenLedgerException("STALE_SOURCE")
         val definition = BpmnXmlCodec.parseDefinition(instance.processDefinition.definitionJson, mapper)
+        try { EventBasedGatewayGraphValidator.validate(definition) } catch (_: IllegalArgumentException) { throw TokenLedgerException("INVALID_EVENT_GATEWAY") }
         val nodes = definition.path("nodes").toList()
         if (nodes.size > 10000 || nodes.any { !validTokenIdentifier(it.path("id").asText()) } || nodes.map { it.path("id").asText() }.toSet().size != nodes.size) throw TokenLedgerException("INVALID_GRAPH")
         val currentNode = nodes.singleOrNull { it.path("id").asText() == current.nodeId } ?: throw TokenLedgerException("INVALID_GRAPH")
@@ -102,15 +104,20 @@ class OccurrenceRoutingCoordinator(
                 } ?: throw TokenLedgerException("NO_ROUTE")
                 listOf(selectedFlow)
             }
+            NodeType.EventBasedGateway -> outgoing.also { if (it.size < 2) throw TokenLedgerException("INVALID_EVENT_GATEWAY") }
             else -> outgoing.also { if (it.isEmpty()) throw TokenLedgerException("NO_ROUTE") }
         }
         val destinations = selected.map { TokenDestination(it.target, it.id) }
+        val eventActivation = if (type == NodeType.EventBasedGateway) UUID.randomUUID() else null
+        if (eventActivation != null) {
+            jdbc.update("INSERT INTO process_event_gateway_activation(id,process_instance_id,gateway_node_id,source_token_id) VALUES (?,?,?,?)", eventActivation, process, routingNodeId, token)
+        }
         val outputs = if (type == NodeType.InclusiveGateway && incoming.size > 1) {
             val result = ledger.fireJoin(process, operation, current.nodeId, flows, destinations)
             if (!result.fired) return OccurrenceAdvance(false, false, emptyList())
             result.tokenIds
-        } else ledger.advance(process, operation, sources, destinations).tokenIds
-        if (type in setOf(NodeType.InclusiveGateway, NodeType.ParallelGateway, NodeType.ExclusiveGateway)) {
+        } else ledger.advance(process, operation, sources, destinations, eventActivation).tokenIds
+        if (type in setOf(NodeType.InclusiveGateway, NodeType.ParallelGateway, NodeType.ExclusiveGateway, NodeType.EventBasedGateway)) {
             val selectedIds = selected.map { it.id }
             val shown = selectedIds.take(20).joinToString(",")
             val suffix = if (selectedIds.size > 20) ",…" else ""

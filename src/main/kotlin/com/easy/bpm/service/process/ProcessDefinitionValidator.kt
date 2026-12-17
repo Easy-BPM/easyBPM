@@ -48,6 +48,8 @@ class ProcessDefinitionValidator {
             }
         }
 
+        EventBasedGatewayGraphValidator.validate(json)
+
         return json
     }
 

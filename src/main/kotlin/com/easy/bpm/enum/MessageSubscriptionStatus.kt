@@ -4,6 +4,7 @@ enum class MessageSubscriptionStatus {
     AWAITING,
     RECEIVED,
     TIMEOUT,
-    FAILED
+    FAILED,
+    CANCELLED
 }
 

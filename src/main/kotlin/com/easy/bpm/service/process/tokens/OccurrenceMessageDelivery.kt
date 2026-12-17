@@ -26,7 +26,8 @@ class OccurrenceMessageDelivery(
     private val routing: OccurrenceRoutingCoordinator,
     private val timeline: ProcessInstanceTimelineService,
     private val metrics: MetricsService,
-    private val jdbc: JdbcTemplate
+    private val jdbc: JdbcTemplate,
+    private val eventRace: EventBasedGatewayRace? = null
 ) {
     /** false preserves the legacy/message-start path; never hands an occurrence row to that path. */
     @Transactional
@@ -50,6 +51,10 @@ class OccurrenceMessageDelivery(
         val attempt = jdbc.query("SELECT id,attempt FROM process_execution_work WHERE process_instance_id=? AND execution_token_id=? AND kind='EXECUTE' AND state='PENDING' AND entered_at IS NOT NULL", { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getInt(2) }, instance.id, token).singleOrNull() ?: throw TokenLedgerException("WORK_NOT_FOUND")
         if (subscription.executionAttempt != attempt.second) throw TokenLedgerException("STALE_WAIT")
         val operation = attempt.first
+        when (eventRace?.claim(instance.id, token) ?: EventRaceClaim.NOT_RACE) {
+            EventRaceClaim.LOST -> return true
+            EventRaceClaim.WON, EventRaceClaim.NOT_RACE -> Unit
+        }
         val definition = BpmnXmlCodec.parseDefinition(instance.processDefinition.definitionJson, mapper)
         val node = definition.path("nodes").singleOrNull { it.path("id").asText() == subscription.nodeId } ?: throw TokenLedgerException("INVALID_GRAPH")
         try {
