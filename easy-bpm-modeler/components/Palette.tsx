@@ -64,6 +64,7 @@ export const Palette: React.FC<PaletteProps> = ({ onDragStart, isAgenticOrchestr
         { type: 'gateway', label: 'Exclusive Gateway', icon: <GitFork className="w-5 h-5" />, color: 'text-orange-600' },
         { type: 'parallel-gateway', label: 'Parallel Gateway', icon: <Plus className="w-5 h-5" />, color: 'text-orange-600' },
         { type: 'inclusive-gateway', label: 'Inclusive Gateway', icon: <Circle className="w-5 h-5" />, color: 'text-orange-600' },
+        { type: 'event-based-gateway', label: 'Event-based Gateway', icon: <Clock3 className="w-5 h-5" />, color: 'text-orange-600' },
       ]
     },
     {

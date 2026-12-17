@@ -25,6 +25,7 @@ const typeToTag = (type: string): string => ({
   ExclusiveGateway: 'exclusiveGateway',
   ParallelGateway: 'parallelGateway',
   InclusiveGateway: 'inclusiveGateway',
+  EventBasedGateway: 'eventBasedGateway',
   TimerEvent: 'intermediateCatchEvent',
   MessageStartEvent: 'startEvent',
   MessageIntermediateCatchEvent: 'intermediateCatchEvent',
@@ -46,6 +47,7 @@ const tagToType = (tag: string): string => ({
   exclusiveGateway: 'ExclusiveGateway',
   parallelGateway: 'ParallelGateway',
   inclusiveGateway: 'InclusiveGateway',
+  eventBasedGateway: 'EventBasedGateway',
   intermediateCatchEvent: 'TimerEvent',
   intermediateThrowEvent: 'MessageIntermediateThrowEvent',
   boundaryEvent: 'ErrorBoundaryEvent',
@@ -93,7 +95,8 @@ export const processDefinitionToBpmnXml = (definition: any): string => {
     const tag = typeToTag(node.type);
     const attached = tag === 'boundaryEvent' && node.attachedTo ? ` attachedToRef="${escapeXml(node.attachedTo)}"` : '';
     const defaultFlow = tag === 'inclusiveGateway' && node.defaultFlowId ? ` default="${escapeXml(node.defaultFlowId)}"` : '';
-    xml += `    <bpmn:${tag} id="${escapeXml(node.id)}" name="${escapeXml(node.name || node.id)}"${attached}${defaultFlow}>\n`;
+    const eventGateway = tag === 'eventBasedGateway' ? ` eventGatewayType="Exclusive" instantiate="false"` : '';
+    xml += `    <bpmn:${tag} id="${escapeXml(node.id)}" name="${escapeXml(node.name || node.id)}"${attached}${defaultFlow}${eventGateway}>\n`;
     xml += `      <bpmn:extensionElements>\n`;
     const { preservedExtensionXml, ...nodeData } = node;
     xml += extension('node', nodeData, '        ');
@@ -175,6 +178,7 @@ export const bpmnXmlToProcessDefinition = (xml: string): any => {
       type: nodeExtension.type || tagToType(element.localName),
       attachedTo: nodeExtension.attachedTo || element.getAttribute('attachedToRef') || undefined,
       ...(element.localName === 'inclusiveGateway' ? { defaultFlowId: element.hasAttribute('default') ? element.getAttribute('default') || undefined : undefined } : {}),
+      ...(element.localName === 'eventBasedGateway' ? { eventGatewayType: element.getAttribute('eventGatewayType') || 'Exclusive', instantiate: element.getAttribute('instantiate') === 'true' } : {}),
       ...(boundsById.get(element.getAttribute('id') || '') || {})
     });
     });

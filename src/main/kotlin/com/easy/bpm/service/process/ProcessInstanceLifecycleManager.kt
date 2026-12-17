@@ -27,6 +27,7 @@ import com.easy.bpm.service.process.tokens.OccurrenceNotifications
 import com.easy.bpm.service.process.tokens.TokenDestination
 import com.easy.bpm.service.process.tokens.TokenLedgerException
 import org.springframework.jdbc.core.JdbcTemplate
+import com.easy.bpm.service.process.tokens.EventBasedGatewayRace
 
 @Component
 class ProcessInstanceLifecycleManager(
@@ -46,7 +47,8 @@ class ProcessInstanceLifecycleManager(
     private val occurrenceLedger: ExecutionTokenLedger? = null,
     private val occurrenceWork: OccurrenceWorkStore? = null,
     private val occurrenceNotifications: OccurrenceNotifications? = null,
-    private val jdbc: JdbcTemplate? = null
+    private val jdbc: JdbcTemplate? = null,
+    private val eventGatewayRace: EventBasedGatewayRace? = null
 ) {
     @Transactional
     fun moveProcessNode(processInstanceId: Long, fromNode: String, toNode: String): ProcessInstance {
@@ -100,6 +102,7 @@ class ProcessInstanceLifecycleManager(
             return instance
         }
         if (instance.executionModelVersion == 2) {
+            requireNotNull(jdbc).update("UPDATE process_event_gateway_activation SET state='CANCELLED',completed_at=clock_timestamp() WHERE process_instance_id=? AND state='WAITING'", id)
             val marking = requireNotNull(occurrenceLedger).marking(id)
             marking.forEach { cancelOwnedOccurrenceRows(id, it.id) }
             requireNotNull(occurrenceLedger).cancel(id)
@@ -136,6 +139,7 @@ class ProcessInstanceLifecycleManager(
         val instance = processInstanceRepository.findByIdForUpdate(id)
             ?: throw IllegalArgumentException("Process instance not found")
         if (instance.executionModelVersion == 2) {
+            requireNotNull(jdbc).update("UPDATE process_event_gateway_activation SET state='CANCELLED',completed_at=clock_timestamp() WHERE process_instance_id=? AND state='WAITING'", id)
             val marking = requireNotNull(occurrenceLedger).marking(id)
             marking.forEach { cancelOwnedOccurrenceRows(id, it.id) }
             requireNotNull(occurrenceLedger).cancel(id)
@@ -224,6 +228,7 @@ class ProcessInstanceLifecycleManager(
         findNode(definition, toNode)
         extensionStore?.cancelNode(instance.id, fromNode)
         sources.forEach { source ->
+            eventGatewayRace?.cancelForManualMove(instance.id, source.id)
             cancelOwnedOccurrenceRows(instance.id, source.id)
             notifications.cancel(instance.id, source.id)
         }

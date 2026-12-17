@@ -41,7 +41,7 @@ class OccurrenceNodeEntry(
         val node = definition.path("nodes").singleOrNull { it.path("id").asText() == token.nodeId } ?: throw TokenLedgerException("INVALID_GRAPH")
         val type = try { NodeType.fromString(node.path("type").asText()) } catch (_: IllegalArgumentException) { throw TokenLedgerException("INVALID_GRAPH") }
         when (type) {
-            NodeType.StartEvent, NodeType.MessageStartEvent, NodeType.EndEvent, NodeType.ExclusiveGateway,
+            NodeType.StartEvent, NodeType.MessageStartEvent, NodeType.EndEvent, NodeType.ExclusiveGateway, NodeType.EventBasedGateway,
             NodeType.ParallelGateway, NodeType.InclusiveGateway -> {
                 routing.advance(process, token.id, operation)
             }
@@ -62,6 +62,15 @@ class OccurrenceNodeEntry(
             NodeType.AgentProcessCall -> externalWork.enter(instance, node, token.id, operation)
             // Admission is blocked until every existing node type has an occurrence-safe adapter.
             else -> throw TokenLedgerException("OCCURRENCE_ADAPTER_NOT_READY")
+        }
+        if (type == NodeType.EventBasedGateway) {
+            val children = jdbc.query("SELECT id,attempt FROM process_execution_work WHERE process_instance_id=? AND execution_token_id IN (SELECT id FROM process_execution_token WHERE process_instance_id=? AND birth_transition_id=?) AND kind='EXECUTE' ORDER BY id",
+                { rs, _ -> rs.getObject(1, UUID::class.java) to rs.getInt(2) }, process, process, operation)
+            if (children.size < 2) throw TokenLedgerException("INVALID_EVENT_GATEWAY")
+            children.forEach { (childOperation, childAttempt) ->
+                enter(process, childOperation, childAttempt)
+                jdbc.update("UPDATE process_execution_outbox SET state='CANCELLED',lease_id=NULL,lease_until=NULL WHERE process_instance_id=? AND work_id=? AND state IN ('PENDING','LEASED')", process, childOperation)
+            }
         }
         val stillLive = ledger.marking(process).any { it.id == token.id }
         if (stillLive) {

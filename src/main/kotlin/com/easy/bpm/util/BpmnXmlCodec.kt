@@ -71,6 +71,10 @@ object BpmnXmlCodec {
             node.remove("defaultFlowId")
             if (element.hasAttribute("default")) node.put("defaultFlowId", element.getAttribute("default"))
         }
+        if (element.localName == "eventBasedGateway") {
+            node.put("eventGatewayType", element.getAttribute("eventGatewayType").ifBlank { "Exclusive" })
+            node.put("instantiate", element.getAttribute("instantiate").equals("true", ignoreCase = true))
+        }
         if (element.hasAttribute("attachedToRef") && !node.hasNonNull("attachedTo")) node.put("attachedTo", element.getAttribute("attachedToRef"))
         boundsByElement[element.getAttribute("id")]?.let { bounds ->
             val position = objectMapper.createObjectNode()
@@ -158,6 +162,7 @@ object BpmnXmlCodec {
         "exclusiveGateway" -> "ExclusiveGateway"
         "parallelGateway" -> "ParallelGateway"
         "inclusiveGateway" -> "InclusiveGateway"
+        "eventBasedGateway" -> "EventBasedGateway"
         "boundaryEvent" -> "ErrorBoundaryEvent"
         "intermediateCatchEvent" -> "TimerEvent"
         "intermediateThrowEvent" -> "MessageIntermediateThrowEvent"

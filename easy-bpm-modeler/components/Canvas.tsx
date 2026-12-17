@@ -659,9 +659,9 @@ export const Canvas: React.FC<CanvasProps> = ({
           const hasWarning = warningNodeUids.includes(node.uid);
           return (
           <g key={node.uid} transform={`translate(${node.position.x + node.width / 2}, ${node.position.y + node.height / 2})`} onMouseDown={(e) => handleMouseDownNode(e, node)} onMouseUp={(e) => handleNodeMouseUp(e, node)} onMouseEnter={() => setHoveredNodeUid(node.uid)} onMouseLeave={() => setHoveredNodeUid(null)} className="cursor-move group">
-            {isSelected && <rect x={-node.width/2-4} y={-node.height/2-4} width={node.width+8} height={node.height+8} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 8 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 4 : '50%')} fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="4 2" />}
-            {!isSelected && hasError && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#dc2626" strokeWidth="2" strokeDasharray="5 3" />}
-            {!isSelected && !hasError && hasWarning && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="5 3" />}
+            {isSelected && <rect x={-node.width/2-4} y={-node.height/2-4} width={node.width+8} height={node.height+8} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 8 : (['gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway'].includes(node.type) ? 4 : '50%')} fill="none" stroke="#3b82f6" strokeWidth="1.5" strokeDasharray="4 2" />}
+            {!isSelected && hasError && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#dc2626" strokeWidth="2" strokeDasharray="5 3" />}
+            {!isSelected && !hasError && hasWarning && <rect x={-node.width/2-6} y={-node.height/2-6} width={node.width+12} height={node.height+12} rx={(isTask || isBoxMessageCatch || isDocumentation) ? 10 : (['gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway'].includes(node.type) ? 6 : '50%')} fill="none" stroke="#d97706" strokeWidth="2" strokeDasharray="5 3" />}
             {isDocumentation && (
               <g>
                 <rect
@@ -754,7 +754,7 @@ export const Canvas: React.FC<CanvasProps> = ({
               </g>
             )}
             {node.type === 'end' && <circle r="20" filter="url(#shadow)" className="fill-[#111a21] stroke-red-500 stroke-[4px]" />}
-            {['gateway', 'parallel-gateway', 'inclusive-gateway'].includes(node.type) && <rect width="28" height="28" transform="rotate(45)" x="-14" y="-14" filter="url(#shadow)" className="fill-[#111a21] stroke-orange-500 stroke-[2px]" />}
+            {['gateway', 'parallel-gateway', 'inclusive-gateway', 'event-based-gateway'].includes(node.type) && <rect width="28" height="28" transform="rotate(45)" x="-14" y="-14" filter="url(#shadow)" className="fill-[#111a21] stroke-orange-500 stroke-[2px]" />}
             {isTask && <rect x={-node.width/2} y={-node.height/2} width={node.width} height={node.height} rx="6" filter="url(#shadow)" className={`fill-[#111a21] stroke-[2px] ${node.type === 'user-task' ? 'stroke-blue-500' : (node.type === 'api-task' ? 'stroke-purple-500' : (node.type === 'code-task' ? 'stroke-indigo-500' : (node.type === 'ai-task' ? 'stroke-pink-500' : (node.type === 'agent-process-call' ? 'stroke-cyan-400' : (node.type === 'call-activity' ? 'stroke-cyan-500' : 'stroke-amber-500')))))}`} />}
             {isTask && (
               <rect
@@ -776,6 +776,7 @@ export const Canvas: React.FC<CanvasProps> = ({
             {node.type === 'gateway' && <GitFork x="-8" y="-8" className="w-4 h-4 text-orange-600 pointer-events-none opacity-80" />}
             {node.type === 'parallel-gateway' && <Plus x="-8" y="-8" className="w-4 h-4 text-orange-600 pointer-events-none opacity-80" />}
             {node.type === 'inclusive-gateway' && <circle r="5" fill="none" stroke="#ea580c" strokeWidth="2" pointerEvents="none" aria-label="Inclusive gateway" />}
+            {node.type === 'event-based-gateway' && <path d="M0,-7 L6.7,-2.2 L4.1,5.7 L-4.1,5.7 L-6.7,-2.2 Z" fill="none" stroke="#ea580c" strokeWidth="2" pointerEvents="none" aria-label="Event-based gateway" />}
             <foreignObject
               x={isDocumentation ? -node.width/2 + 8 : (isTask ? -node.width/2 + 38 : (isBoxMessageCatch ? -node.width/2 + 30 : -(node.width+80)/2))}
               y={isDocumentation ? -node.height/2 + 5 : ((isTask || isBoxMessageCatch) ? -node.height/2 : node.height/2+1)}
